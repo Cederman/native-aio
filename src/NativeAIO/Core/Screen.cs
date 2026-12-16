@@ -62,6 +62,9 @@ namespace NativeAIO.Core
         // L'écran est fermé pour de bon : libérer ce qui n'est pas une vue (minuteurs…).
         public virtual void OnClose() { }
 
+        // L'écran de veille (Ui/Ambient.cs) recouvre cet écran, puis s'en va.
+        public virtual void OnCovered(bool on) { }
+
         // L'application passe en arrière-plan (touche Home, TV éteinte) ou revient.
         public virtual void OnAppPause() { }
         public virtual void OnAppResume() { }

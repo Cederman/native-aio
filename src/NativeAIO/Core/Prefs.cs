@@ -61,8 +61,44 @@ namespace NativeAIO.Core
         public static int NextCountdown { get => Number("nextCountdown", Countdowns, 15); set => SetNumber("nextCountdown", value, 15); }
         public static int StillWatching { get => Number("stillWatching", StillAfter, 3); set => SetNumber("stillWatching", value, 3); }
         // Passages : ask (bouton), skip (sauter), none (rien).
-        public static string Segment(string type) => Choice("segment" + type, SegmentActions, "ask");
-        public static void SetSegment(string type, string action) => SetChoice("segment" + type, action, "ask");
+        // Intros et résumés : quatrième choix propre à Native AIO, « once » (laisser la première fois,
+        // passer ensuite ; Core/FirstTime.cs). Le compte garde « skip », que le web comprend, et la TV
+        // retient qu'ici la première fois est laissée : changer ce réglage dans la version web pour un
+        // bouton ou rien vaut aussi ici.
+        public static readonly string[] SegmentActionsOnce = { "ask", "once", "skip", "none" };
+        public static bool CanOnce(string type) => type == "Intro" || type == "Recap";
+
+        public static string Segment(string type)
+        {
+            string v = Choice("segment" + type, SegmentActions, "ask");
+            return v == "skip" && CanOnce(type) && Once(type) ? "once" : v;
+        }
+
+        public static void SetSegment(string type, string action)
+        {
+            if (CanOnce(type)) SetOnce(type, action == "once");
+            SetChoice("segment" + type, action == "once" ? "skip" : action, "ask");
+        }
+
+        // Par utilisateur, comme le réglage du compte qu'il complète.
+        static string OnceKey(string type) => "play.once." + type + "." + Session.UserId;
+        static readonly Dictionary<string, bool> once = new Dictionary<string, bool>();
+
+        static bool Once(string type)
+        {
+            string k = OnceKey(type);
+            if (once.TryGetValue(k, out bool v)) return v;
+            try { if (Preference.Contains(k)) v = Preference.Get<bool>(k); } catch (Exception) { }
+            return once[k] = v;
+        }
+
+        static void SetOnce(string type, bool on)
+        {
+            string k = OnceKey(type);
+            if (Once(type) == on) return;
+            once[k] = on;
+            Save(() => Preference.Set(k, on));
+        }
         public static bool ChapterSkips { get => Flag("chapterSkips", true); set => SetFlag("chapterSkips", value, true); }
 
         // Audio (compte J). Langues : la liste si le serveur en garde une (AudioLanguages),
@@ -294,6 +330,28 @@ namespace NativeAIO.Core
             {
                 askWho = value;
                 Save(() => Preference.Set(AskWhoPref, value));
+            }
+        }
+
+        // Écran de veille (Ui/Ambient.cs) : propre à Native AIO, gardé sur la TV, oui par défaut.
+        const string AmbientPref = "ambient.on";
+        static bool? ambient;
+        public static bool Ambient
+        {
+            get
+            {
+                if (ambient == null)
+                {
+                    bool v = true;
+                    try { if (Preference.Contains(AmbientPref)) v = Preference.Get<bool>(AmbientPref); } catch (Exception) { }
+                    ambient = v;
+                }
+                return ambient.Value;
+            }
+            set
+            {
+                ambient = value;
+                Save(() => Preference.Set(AmbientPref, value));
             }
         }
 

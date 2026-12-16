@@ -262,6 +262,17 @@ namespace NativeAIO.Core
             Session.Client.GetSlow<ItemsResult>(Q("/Items", ("userId", Session.UserId), ("SearchTerm", term),
                 ("Recursive", true), ("IncludeItemTypes", types), ("Limit", 48), ("Fields", "ProviderIds,Path")));
 
+        // Noms des titres que le serveur propose pour un début de texte (50 au plus, les plus
+        // populaires d'abord), pour corriger une faute de frappe (Core/Spelling.cs).
+        public static async Task<List<string>> TitleHints(string term)
+        {
+            HintsResult r = await Session.Client.Get<HintsResult>(Q("/Search/Hints", ("userId", Session.UserId), ("SearchTerm", term),
+                ("IncludeItemTypes", "Movie,Series"), ("Limit", 50))).ConfigureAwait(false);
+            var names = new List<string>();
+            foreach (Hint h in r?.SearchHints ?? new Hint[0]) if (!string.IsNullOrEmpty(h?.Name)) names.Add(h.Name);
+            return names;
+        }
+
         // La saison où la page s'ouvre : la première pas encore vue, sans les épisodes spéciaux.
         public static Item OpeningSeason(Item[] seasons)
         {
@@ -763,6 +774,18 @@ namespace NativeAIO.Core
 
     // Fiches du serveur (BaseItemDto de Jellyfin) : seuls les champs utilisés sont lus.
     // Les dates restent du texte : DataContractJsonSerializer ne lit pas le format ISO.
+
+    [DataContract]
+    public class HintsResult
+    {
+        [DataMember] public Hint[] SearchHints;
+    }
+
+    [DataContract]
+    public class Hint
+    {
+        [DataMember] public string Name;
+    }
 
     [DataContract]
     public class ItemsResult

@@ -95,9 +95,17 @@ namespace NativeAIO.Core
         // Après un changement de langue.
         public void ApplyTexts() { shown = ""; Update(); }
 
+        // Plus long temps entre deux images affichées depuis la dernière lecture (sonde). Compté sur le
+        // fil principal, et n'a de sens que si l'écran bouge sans arrêt (écran de veille).
+        static long lastFrame = -1, gap;
+        public static long TakeGap() { long g = gap; gap = 0; return g; }
+
         void OnFrame(int id)
         {
             frames++;
+            long at = clock.ElapsedMilliseconds;
+            if (lastFrame >= 0) gap = Math.Max(gap, at - lastFrame);
+            lastFrame = at;
             if (keyAt >= 0)
             {
                 lastLat = clock.ElapsedMilliseconds - keyAt;
@@ -123,7 +131,7 @@ namespace NativeAIO.Core
         }
 
         // Mémoire réellement occupée par l'application (VmRSS), en Mo.
-        static string Memory()
+        public static string Memory()
         {
             try
             {

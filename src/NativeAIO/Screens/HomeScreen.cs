@@ -257,6 +257,7 @@ namespace NativeAIO.Screens
 
         public override void OnShow()
         {
+            current = this;
             Note();
             // Thème changé dans les Paramètres : barres d'avancement à la nouvelle couleur.
             if (themeSeen != Theme.Version)
@@ -290,6 +291,8 @@ namespace NativeAIO.Screens
 
         public override void OnHide() { StopTrailer(); hero?.Run(false); Measure.Note = null; cardMenu?.Hide(); }
 
+        public override void OnCovered(bool on) { if (on) OnAppPause(); else OnAppResume(); }
+
         public override void OnAppPause() => Guard("AppPause", () => { StopTrailer(); hero?.Run(false); });
 
         public override void OnAppResume() => Guard("AppResume", () =>
@@ -300,6 +303,7 @@ namespace NativeAIO.Screens
 
         public override void OnClose()
         {
+            if (current == this) current = null;
             cardMenu?.Hide();
             StopTrailer();
             vertical?.Stop();
@@ -428,6 +432,7 @@ namespace NativeAIO.Screens
             }
             if (Closed || g != gen || hero == null) return;
             var picked = new List<Item>();
+            featured = picked;
             var seen = new HashSet<string>();
             for (int i = 0; picked.Count < HeroMax; i++)
             {
@@ -455,6 +460,43 @@ namespace NativeAIO.Screens
                 onHero = false;
                 if (was) SetFocus(0, rows[0].Col);
             });
+        }
+
+        // Titres de l'écran de veille (Ui/Ambient.cs) : ceux de la bannière ; quand elle suit la carte,
+        // les titres à la une du compte qu'elle aurait montrés ; bannière désactivée (ou rien à la une),
+        // la première rangée de l'accueil. La TV en direct n'y est pas : ses chaînes n'ont pas d'image.
+        List<Item> featured;
+        static HomeScreen current; // accueil ouvert, toujours en bas de la pile
+
+        public static async Task<List<Item>> Featured()
+        {
+            HomeScreen h = current;
+            if (h == null || h.Closed) return null;
+            var l = new List<Item>();
+            if (h.featured != null) l.AddRange(h.featured);
+            else if (h.follow)
+            {
+                var views = new List<Item>();
+                foreach (Row r in h.rows) if (r.View != null) views.Add(r.View);
+                var lists = new List<Item[]>();
+                foreach (string s in HeroSources(views))
+                {
+                    Item view = views.Find(x => "view:" + x.Id == s);
+                    if (view != null) lists.Add((await Library.Heads(view, HeroPerSource))?.Items ?? new Item[0]);
+                }
+                for (int i = 0; i < HeroPerSource; i++)
+                    foreach (Item[] a in lists)
+                        if (i < a.Length && l.Count < HeroMax && !l.Exists(x => x.Id == a[i].Id)) l.Add(a[i]);
+            }
+            if (l.Count == 0)
+            {
+                Row first = h.rows.Find(r => !r.Live);
+                if (first == null) return null;
+                if (first.Items.Count > 0) l.AddRange(first.Items);
+                else if (first.View != null) l.AddRange((await Library.Heads(first.View, HeroMax))?.Items ?? new Item[0]);
+                if (l.Count > HeroMax) l.RemoveRange(HeroMax, l.Count - HeroMax);
+            }
+            return l.FindAll(x => x?.Id != null);
         }
 
         // Sources des titres à la une (pages/home.tsx du web) : le réglage du compte, sans les

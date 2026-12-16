@@ -378,7 +378,8 @@ namespace NativeAIO.Screens
             for (int i = 0; i < Prefs.SegmentTypes.Length; i++)
             {
                 string type = Prefs.SegmentTypes[i];
-                PrefChoice(p, T(segKeys[i]), type == "Outro" ? T("set.seg_outro_help") : null, Prefs.SegmentActions,
+                PrefChoice(p, T(segKeys[i]), type == "Outro" ? T("set.seg_outro_help") : Prefs.CanOnce(type) ? T("set.seg_" + type.ToLowerInvariant() + "_help") : null,
+                    Prefs.CanOnce(type) ? Prefs.SegmentActionsOnce : Prefs.SegmentActions,
                     () => Prefs.Segment(type), v => Prefs.SetSegment(type, v), v => Lang.T("set.seg_" + v));
             }
             PrefToggle(p, T("set.chapters"), T("set.chapters_help"), () => Prefs.ChapterSkips, v => Prefs.ChapterSkips = v);
@@ -695,6 +696,8 @@ namespace NativeAIO.Screens
             // Comme le web, après l'accueil et les grilles. Effet à la prochaine ouverture d'une page.
             p.AddSection(T("set.spoilers"), FollowsYou);
             PrefToggle(p, T("set.blur_spoilers"), T("set.blur_spoilers_help"), () => Prefs.BlurSpoilers, v => Prefs.BlurSpoilers = v);
+            p.AddSection(T("set.ambient_section"), OnDevice);
+            PrefToggle(p, T("set.ambient"), T("set.ambient_help"), () => Prefs.Ambient, v => Prefs.Ambient = v);
             p.AddSection(null, null);
             p.Button(T("set.refresh"), T("set.refresh_help"), T("set.refresh_button"), RefreshHome);
         }

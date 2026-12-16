@@ -39,7 +39,8 @@ namespace NativeAIO.Ui
         public const int Height = 576; // « Fait défiler » ; web, grand écran : max(36rem, 53vh) à 1080 px
         const int EdgeW = 192; // bord gauche de l'image adouci sur 12rem (web)
         const int FollowMs = 300; // FOLLOW_DELAY_MS du web
-        const int TextX = Theme.Margin, TextW = 900, LogoW = 480, LogoH = 140;
+        public const int LogoW = 480;
+        const int TextX = Theme.Margin, TextW = 900, LogoH = 140;
         const int OverviewLines = 3, LineH = 34, MetaH = 40;
 
         public enum Kind { Rotate, Follow, Corner }
@@ -74,6 +75,10 @@ namespace NativeAIO.Ui
         readonly Action<string, Action> guard;
         readonly List<Item> items = new List<Item>();
         readonly List<ImageView> layers = new List<ImageView>(); // images de la bannière, la dernière dessus
+        // Image du titre en cours, pas encore prête. Si elle tarde plus que GateMs, le titre entre sans
+        // elle : elle ne doit pas sortir avec les anciennes (elle était alors détruite, et n'arrivait
+        // jamais ; TV, 2026-12-16).
+        ImageView comingImage;
         readonly List<View> dotViews = new List<View>();
         readonly Dictionary<string, Task<Item>> details = new Dictionary<string, Task<Item>>();
         readonly View images, shades, faces, buttons, dots;
@@ -245,6 +250,7 @@ namespace NativeAIO.Ui
             // Changement interrompu : les fondus restent où ils en sont, la sortie suivante part de là.
             fade?.Stop();
             if (waitingImage != null) { Drop(waitingImage); waitingImage = null; }
+            comingImage = null;
             washPlay = null;
             Fill(back, it, s);
             gate = new Timer(GateMs);
@@ -282,7 +288,7 @@ namespace NativeAIO.Ui
         }
 
         // Ce que la fiche apporte : logo, genres, résumé.
-        static void Merge(Item it, Item d)
+        public static void Merge(Item it, Item d)
         {
             if (d == null) return;
             if (string.IsNullOrEmpty(it.Overview)) it.Overview = d.Overview;
@@ -340,6 +346,7 @@ namespace NativeAIO.Ui
         {
             if (closed) return;
             if (s != step) { if (img != null) Drop(img); return; }
+            comingImage = null;
             if (entered)
             {
                 // Arrivée après l'entrée du titre (plus de GateMs) : le titre est complet maintenant.
@@ -373,7 +380,7 @@ namespace NativeAIO.Ui
             fade = new Animation(Theme.Fade);
             fade.AnimateTo(front.Box, "Opacity", 0f);
             fade.AnimateTo(buttons, "Opacity", 0f);
-            foreach (ImageView l in layers) if (l != waitingImage) fade.AnimateTo(l, "Opacity", 0f);
+            foreach (ImageView l in layers) if (l != waitingImage && l != comingImage) fade.AnimateTo(l, "Opacity", 0f);
             fade.Finished += (o, e) => { if (!closed && s == step) guard("HeroEnter", () => Enter(s)); };
             fade.Play();
         }
@@ -389,7 +396,7 @@ namespace NativeAIO.Ui
             front = back;
             back = f;
             back.Box.Opacity = 0;
-            foreach (ImageView l in layers.ToArray()) if (l != waitingImage) Drop(l);
+            foreach (ImageView l in layers.ToArray()) if (l != waitingImage && l != comingImage) Drop(l);
             PlaceButtons();
             fade?.Stop();
             fade = new Animation(Theme.Fade);
@@ -410,7 +417,7 @@ namespace NativeAIO.Ui
         }
 
         // Image toujours absente 2,5 s après l'entrée du titre (vu deux fois le 2026-11-17, image
-        // jamais arrivée) : le titre est dit complet sans elle, pour que la bande-annonce et les
+        // jamais arrivée ; sans doute le défaut corrigé par comingImage) : le titre est dit complet sans elle, pour que la bande-annonce et les
         // cartes voisines ne restent pas bloquées. Elle entre en fondu si elle arrive ensuite.
         const int ImageWaitMs = 2500;
         Timer imageWait;
@@ -494,7 +501,7 @@ namespace NativeAIO.Ui
         }
 
         // Épisode (code et nom) ou année, note, trois genres (HeroDetails du web).
-        static string MetaOf(Item it)
+        public static string MetaOf(Item it)
         {
             var parts = new List<string>();
             if (it.Type == "Episode")
@@ -580,6 +587,7 @@ namespace NativeAIO.Ui
             layers.Add(img);
             // Déjà prête (même fichier affiché avant, ou préparée) : le signal est déjà passé (LECONS.md).
             if (img.LoadingStatus == ImageView.LoadingStatusType.Ready) { ImageReady(s, img); return; }
+            comingImage = img;
             img.ResourceReady += (o, e) => guard("HeroImageReady", () => ImageReady(s, img));
         }
 
@@ -608,6 +616,20 @@ namespace NativeAIO.Ui
             img.Opacity = 0;
             images.Add(img);
             return img;
+        }
+
+        // Image préparée par la TV avant que la bannière existe (« À voir ensuite », pendant le générique
+        // du film) : une bannière invisible la garde en mémoire, et la vraie, qui la demande avec la même
+        // taille et le même masque, doit la trouver déjà prête. À fermer ensuite (Close).
+        public static Hero Ahead(string path)
+        {
+            var h = new Hero((name, run) => run(), Kind.Follow);
+            h.Root.Opacity = 0f;
+            int from = Environment.TickCount;
+            ImageView img = h.MakeImage(path);
+            if (img != null) img.ResourceReady += (s, e) => Probe.Log("hero", $"image préparée d'avance en {Environment.TickCount - from} ms");
+            Window.Instance.Add(h.Root);
+            return h;
         }
 
         // Image du titre suivant décodée d'avance (deux au plus) : le changement n'attend plus.

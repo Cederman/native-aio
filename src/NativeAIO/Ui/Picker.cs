@@ -42,6 +42,7 @@ namespace NativeAIO.Ui
             public bool Muted;  // texte gris, jamais regardée (« aucune piste »)
             public string Icon; // icône blanche (fichier) à la place du ✓
             public bool Rule;   // trait de séparation au-dessus de la ligne
+            public bool Stepper; // réglée par Gauche / Droite : − à gauche, + à droite (comme le web)
         }
 
         class Line { public int Index = -1; public View Box, Rule; public TextLabel Label, Detail, Check, Arrow; public ImageView Icon; public Swatch Swatch; }
@@ -112,9 +113,9 @@ namespace NativeAIO.Ui
         // selected : ligne cochée (-1 : aucune) ; wanted : ligne regardée. Rappelé pour remettre
         // la boîte à jour après un réglage (focus gardé, sans animation).
         public void OpenAbove(IList<Item> items, int selected, int wanted, float x, int w, float bottom,
-            string title = null, string noteText = null, int maxItems = MaxItems)
+            string title = null, string noteText = null, int maxItems = MaxItems, bool noteAbove = false)
         {
-            Fill(items, selected, wanted, w, title, noteText, maxItems, null);
+            Fill(items, selected, wanted, w, title, noteText, maxItems, null, noteAbove);
             chosen = null;
             Show(x, Math.Max(24, bottom - View.SizeHeight));
         }
@@ -134,8 +135,10 @@ namespace NativeAIO.Ui
             Show(x, Math.Max(40, Math.Min(y, 1040 - h)));
         }
 
+        // noteAbove : note sous l'intitulé, au-dessus des lignes (aide du panneau Synchronisation,
+        // demande de l'auteur, 2026-12-13), au lieu de sous la liste.
         void Fill(IList<Item> items, int selected, int wanted, int w, string title, string noteText, int maxItems,
-            IList<(Color Fill, Color Dot)> swatches)
+            IList<(Color Fill, Color Dot)> swatches, bool noteAbove = false)
         {
             ReleaseAll();
             this.items = items;
@@ -151,19 +154,20 @@ namespace NativeAIO.Ui
             head = title != null ? HeadH : 0;
             if (title != null) { heading.Text = title; heading.Size = new Size(width - 48, 32); heading.Show(); }
             else heading.Hide();
-            float listBottom = head + Pad + Shown * itemH;
             int noteH = 0;
             if (noteText != null)
             {
                 // Note en 15 pt gris : environ 8,5 px par caractère, 22 px par ligne.
                 noteH = 12 + 22 * Lines(noteText, Math.Max(10, (width - 48) * 2 / 17));
                 note.Text = noteText;
-                note.Position = new Position(24, listBottom + 4);
                 note.Size = new Size(width - 48, noteH);
                 note.Show();
+                if (noteAbove) { note.Position = new Position(24, head + 4); head += noteH; }
             }
             else note.Hide();
-            View.Size = new Size(width, listBottom + Pad + noteH);
+            float listBottom = head + Pad + Shown * itemH;
+            if (noteText != null && !noteAbove) note.Position = new Position(24, listBottom + 4);
+            View.Size = new Size(width, listBottom + Pad + (noteAbove ? 0 : noteH));
             scroll?.Stop();
             list.PositionY = head + Pad - top * itemH;
             light.View.SizeWidth = width - 2 * Pad;
@@ -223,17 +227,18 @@ namespace NativeAIO.Ui
                 l.Check.SizeHeight = itemH;
                 bool two = it.Detail != null;
                 float textX = swatches != null ? TextX + SwatchD + 12 : TextX;
-                float textW = rowW - textX - (it.Sub ? MoreW + ArrowW + 8 : 32);
+                float textW = rowW - textX - (it.Sub || it.Stepper ? MoreW + ArrowW + 8 : 32);
                 l.Label.Position = new Position(textX, two ? 8 : 0);
                 l.Label.Size = new Size(textW, two ? 28 : itemH);
                 l.Label.Text = it.Text;
                 if (two) { l.Detail.Position = new Position(textX, 34); l.Detail.Size = new Size(textW, 24); l.Detail.Text = it.Detail; l.Detail.Show(); }
                 else l.Detail.Hide();
                 // « Autres langues » : flèche vers le bas à la place du ✓ (LuChevronDown du web).
-                l.Check.Text = it.Unfold ? "›" : "✓";
+                l.Check.Text = it.Stepper ? "−" : it.Unfold ? "›" : "✓";
                 l.Check.Orientation = new Rotation(new Radian(it.Unfold ? (float)Math.PI / 2 : 0f), Vector3.ZAxis);
                 // › à gauche de la colonne de ▲ ▼, pour ne pas les chevaucher.
-                if (it.Sub) { l.Arrow.Position = new Position(rowW - MoreW - ArrowW, 0); l.Arrow.SizeHeight = itemH; l.Arrow.Show(); }
+                l.Arrow.Text = it.Stepper ? "+" : "›";
+                if (it.Sub || it.Stepper) { l.Arrow.Position = new Position(rowW - MoreW - ArrowW, 0); l.Arrow.SizeHeight = itemH; l.Arrow.Show(); }
                 else l.Arrow.Hide();
                 if (swatches != null) { l.Swatch.View.PositionY = (itemH - SwatchD) / 2; l.Swatch.Set(swatches[i].Fill, swatches[i].Dot); l.Swatch.View.Show(); }
                 else l.Swatch.View.Hide();
@@ -298,9 +303,9 @@ namespace NativeAIO.Ui
                 l.Label.TextColor = on ? Theme.Ink : it.Muted ? Theme.Grey : Color.White;
                 l.Check.TextColor = on ? Theme.Ink : Color.White;
                 l.Detail.TextColor = on ? Theme.InkA(0.7f) : Theme.Grey;
-                l.Arrow.TextColor = on ? Theme.Ink : Theme.Grey;
+                l.Arrow.TextColor = on ? Theme.Ink : it.Stepper ? Color.White : Theme.Grey;
                 l.Icon.Color = on ? Theme.Ink : Color.White; // icône blanche teinte au mélange (LECONS.md)
-                if (l.Index == current || it.Unfold) l.Check.Show(); else l.Check.Hide();
+                if (l.Index == current || it.Unfold || it.Stepper) l.Check.Show(); else l.Check.Hide();
                 if (swatches != null) l.Swatch.OnWhite(on);
             }
             // ▲ ▼ posés sur le fond blanc quand la première ou la dernière ligne de la fenêtre est regardée.

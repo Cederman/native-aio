@@ -188,6 +188,9 @@ namespace NativeAIO.Screens
             Note();
         }
 
+        // Rien ne se lit (pause ou échec) : l'écran de veille peut venir.
+        public bool AtRest => failed || (started && !playing && !seeking);
+
         public override void OnShow() => Note();
         public override void OnHide() { Measure.Note = null; }
 

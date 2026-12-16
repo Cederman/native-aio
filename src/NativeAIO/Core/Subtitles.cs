@@ -209,7 +209,7 @@ namespace NativeAIO.Core
             double sec = total - minutes * 60;
             string sep = Lang.Culture.NumberFormat.NumberDecimalSeparator;
             string s = sec.ToString(minutes > 0 ? "00.0" : "0.0", CultureInfo.InvariantCulture).Replace(".", sep);
-            string sign = ms > 0 ? "+" : "−";
+            string sign = ms > 0 ? "+" : ms < 0 ? "−" : "";
             return minutes > 0 ? sign + minutes + ":" + s : Lang.T("sub.seconds", sign + s);
         }
 

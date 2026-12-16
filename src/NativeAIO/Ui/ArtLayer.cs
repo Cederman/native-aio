@@ -86,6 +86,9 @@ namespace NativeAIO.Ui
 
         public static void Refresh() => Sync(top);
 
+        // Écran de veille affiché (Ui/Ambient.cs) : couche écartée de l'écran, pour ne plus être dessinée.
+        public static void Aside(bool on) { if (layer != null) layer.PositionX = on ? 1920 : 0; }
+
         // Image du titre, tout de suite (gardée si elle est déjà faite).
         public static void Show(Item it)
         {

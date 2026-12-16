@@ -229,7 +229,7 @@ namespace NativeAIO.Core
         // chiffres : « OP 2 » et « OP - Song » comptent, « The Opening of the Gates » non.
         static readonly (string, Regex)[] Kinds =
         {
-            ("Intro", new Regex("^(op|opening|opening (credits|song|theme)|title sequence|main titles?)$")),
+            ("Intro", new Regex("^(op|opening|opening (credits?|song|theme)|open credits?|title sequence|main titles?)$")),
             ("Outro", new Regex("^(ed|ending|ending (credits|song|theme)|end credits|credits|closing credits|outro)$")),
             ("Recap", new Regex("^(recap|previously|previously on)$")),
             ("Preview", new Regex("^(preview|next episode preview|next episode|next time)$")),
@@ -239,18 +239,26 @@ namespace NativeAIO.Core
         static readonly Regex Untitled = new Regex("^(chapter)?$");
         static readonly Regex NotLetters = new Regex("[^a-z]+");
         static readonly Regex Lead = new Regex("[^a-zA-Z0-9 '’]");
+        // Chapitres posés en repères (« Preview Start » / « Preview End », « openCreditStart » /
+        // « openCreditEnd ») : le repère de début porte le moment, celui de fin rien.
+        static readonly Regex CamelGap = new Regex("([a-z])([A-Z])");
+        static readonly Regex MarkerStart = new Regex(" (start|starts|begin|begins)$");
+        static readonly Regex MarkerEnd = new Regex(" (end|ends|stop)$");
         const int SongMin = 85000, SongMax = 110000, NamedMax = 180000;
 
-        static string Plain(string title) => NotLetters.Replace(title.ToLowerInvariant(), " ").Trim();
+        static string Plain(string title) => NotLetters.Replace(CamelGap.Replace(title, "$1 $2").ToLowerInvariant(), " ").Trim();
+
+        static string Bare(string title) => MarkerStart.Replace(Plain(title), "");
 
         static bool Names(string title, Regex pattern)
         {
             string lead = Lead.Split(title)[0];
-            return pattern.IsMatch(Plain(title)) || pattern.IsMatch(Plain(lead));
+            return pattern.IsMatch(Bare(title)) || pattern.IsMatch(Bare(lead));
         }
 
         static string KindOf(string title)
         {
+            if (MarkerEnd.IsMatch(Plain(title))) return null;
             foreach (var (kind, pattern) in Kinds) if (Names(title, pattern)) return kind;
             return null;
         }
@@ -269,6 +277,8 @@ namespace NativeAIO.Core
                 int end = i + 1 < chapters.Count ? chapters[i + 1].StartMs : durationMs;
                 if (type == null || end <= c.StartMs) continue;
                 if (type != "Outro" && end - c.StartMs > NamedMax) continue;
+                // Un « aperçu » dans le premier tiers est le rappel des épisodes précédents.
+                if (type == "Preview" && end <= durationMs / 3) type = "Recap";
                 list.Add(new Skippable { Type = type, Start = c.StartMs, End = end });
             }
             return list;

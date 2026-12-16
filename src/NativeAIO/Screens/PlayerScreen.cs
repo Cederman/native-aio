@@ -75,8 +75,19 @@ namespace NativeAIO.Screens
             return d;
         }
 
-        // ask : bouton Passer ; skip : passé seul ; none : rien (type inconnu : bouton).
+        // « Laisser la première fois » (Core/FirstTime.cs) : bouton Passer tant que le passage n'a pas été
+        // vu dans cette saison, passé seul ensuite. Décidé une fois, à l'ouverture du lecteur : revenir en
+        // arrière sur une intro qu'on vient d'entendre ne la passe pas.
+        static string OnceAction(Item it, string type, string action) =>
+            action == "once" ? (FirstTime.Done(it, type) ? "skip" : "first") : action;
+
+        // ask : bouton Passer ; first : de même, et noté comme vu ; skip : passé seul ; none : rien
+        // (type inconnu : bouton).
         string ActionOf(Skippable s) => segmentAction.TryGetValue(s.Type, out string a) ? a : "ask";
+
+        // Reprise un peu avant l'arrêt, pour se remettre dans la scène (demande de l'auteur,
+        // 2026-12-16). La TV repart en plus de l'image clé d'avant, jusqu'à 2 s plus tôt (LECONS.md).
+        const int ResumeBackMs = 5000;
 
         readonly Item target, show;
         readonly List<Source> versions;
@@ -93,7 +104,14 @@ namespace NativeAIO.Screens
         View root, controls, cover, backdrop, logoBox, tip, pauseView;
         TextLabel title, subtitleLine, now, times, timesTotal, endsAt, center, stats, tipLabel, noticeLabel;
         View noticeBox;
-        View barTrack, barPlayed, barThumb;
+        View barTrack, barThumb;
+        // Barre coupée en un morceau arrondi par chapitre (un seul sans chapitres) ; dans chaque
+        // morceau : rail, passages reconnus (récap, intro, générique) éclaircis, partie lue
+        // par-dessus. Posés par PaintBarMarks, hauteur et partie lue suivies par Refresh.
+        readonly List<View> barViews = new List<View>();
+        readonly List<(int X0, int X1, View Played)> barPieces = new List<(int, int, View)>();
+        int barH = 4, barPlayedX = -1;
+        const int BarGap = 4;
         readonly View[] btnBox = new View[BtnOrder.Length];
         ImageView playIcon;
         readonly ImageView[] btnImg = new ImageView[BtnOrder.Length];
@@ -163,7 +181,8 @@ namespace NativeAIO.Screens
             this.source = source;
             this.versions = versions ?? new List<Source> { source };
             this.playSession = playSession;
-            startMs = Math.Max(0, startTicks / Playback.TicksPerMs);
+            startMs = Math.Max(0, startTicks / Playback.TicksPerMs - ResumeBackMs);
+            foreach (string t in Prefs.SegmentTypes) segmentAction[t] = OnceAction(target, t, segmentAction[t]);
             ui = SynchronizationContext.Current;
         }
 
@@ -459,10 +478,9 @@ namespace NativeAIO.Screens
 
             // Barre fine comme le web : rail blanc à 20 %, partie lue à l'accent éclairci (--brand) ;
             // rond blanc seulement quand la barre est regardée (posés par Refresh).
-            barTrack = new View { Position = new Position(Margin, BarY), Size = new Size(BarW, 4), BackgroundColor = Theme.White(0.2f) }.Rounded(2);
-            barPlayed = new View { Position = new Position(0, 0), Size = new Size(0, 4), BackgroundColor = Theme.AccentText }.Rounded(2);
-            barTrack.Add(barPlayed);
+            barTrack = new View { Position = new Position(Margin, BarY), Size = new Size(BarW, 4) };
             controls.Add(barTrack);
+            PaintBarMarks();
             barThumb = new View { Size = new Size(16, 16), BackgroundColor = Color.White }.Rounded(8);
             controls.Add(barThumb);
 
@@ -566,6 +584,7 @@ namespace NativeAIO.Screens
         {
             guard.Run("Close", () =>
             {
+                AfterScreen.Forget();
                 subCheck?.Stop();
                 StopReport();
                 ticker?.Stop();
@@ -864,6 +883,7 @@ namespace NativeAIO.Screens
         void Completed()
         {
             ended = true;
+            bool whole = durationMs <= 0 || positionMs >= durationMs * 0.9; // pas un fichier coupé en route
             positionMs = durationMs > 0 ? durationMs : positionMs;
             Probe.Log("player", "fin de la vidéo");
             if (leaving) return; // épisode suivant déjà demandé
@@ -880,8 +900,41 @@ namespace NativeAIO.Screens
                 PlayOn(true);
                 return;
             }
+            // « À voir ensuite » après un film (Screens/AfterScreen.cs), s'il est allé jusqu'au bout.
+            if (target.Type == "Movie" && whole) { WhatNext(); return; }
             Nav.Back(); // OnClose envoie l'arrêt au serveur ; sans lancement automatique, comme le web
         }
+
+        // Titres similaires, demandés 3 min avant la fin (Ending) ; sinon attendus 5 s au plus sur
+        // l'écran de chargement. Rien à proposer : retour à l'écran d'avant, comme sans cet écran.
+        const int SimilarLead = 180000, SimilarWaitMs = 5000;
+        Task<List<Item>> similar;
+        bool choosing; // film fini, suite en préparation : plus rien à suivre dans le lecteur
+
+        async void WhatNext()
+        {
+            leaving = choosing = true; // touches prises ; Retour quitte le lecteur
+            AfterScreen after = null;
+            try
+            {
+                Task<List<Item>> t = similar ?? AfterScreen.Load(target);
+                if (!t.IsCompleted)
+                {
+                    skipBox.Hide();
+                    controls.Hide();
+                    controlsShown = false;
+                    ShowLoader(false);
+                    await Task.WhenAny(t, Task.Delay(SimilarWaitMs));
+                }
+                if (t.IsCompleted) after = AfterScreen.For(await t);
+            }
+            catch (Exception e) { Probe.Log("after", "écran non ouvert : " + e.GetType().Name + " " + e.Message); }
+            if (Closed) return;
+            guard.Run("WhatNext", () => { if (after != null) Nav.Replace(after); else Nav.Back(); });
+        }
+
+        // Rien ne se lit (pause, échec, question « Vous regardez toujours ? ») : l'écran de veille peut venir.
+        public bool AtRest => failed || asking || (started && !playing && !loaderUp && !seeking && !leaving);
 
         void StartTicker()
         {
@@ -895,7 +948,7 @@ namespace NativeAIO.Screens
         // toutes les 10 s.
         void Tick()
         {
-            if (player == null || failed) return;
+            if (player == null || failed || choosing) return;
             // Pendant un saut, le lecteur ne répond qu'à la fin (0,6 s de blocage mesuré) : on attend.
             if (seeking) return;
             long t0 = clock.ElapsedMilliseconds;
@@ -1110,6 +1163,7 @@ namespace NativeAIO.Screens
             syncStatus = null;
             refTrack = refHeardFor = -1;
             heardLines.Clear();
+            heardTexts.Clear();
             SetSubText(null);
             Release();
             source = next;
@@ -1747,12 +1801,12 @@ namespace NativeAIO.Screens
             for (int i = 0; i < panelItems.Count; i++)
             {
                 PanelItem it = panelItems[i];
-                items.Add(new Picker.Item { Text = it.Name, Detail = it.Detail, Sub = it.Sub, Unfold = it.Value == OthersValue });
+                items.Add(new Picker.Item { Text = it.Name, Detail = it.Detail, Sub = it.Sub, Unfold = it.Value == OthersValue, Stepper = it.Step != null });
                 if (it.Value == panelSelected && it.Value != OthersValue) selected = i;
             }
             if (items.Count == 0) items.Add(new Picker.Item { Text = Lang.T("player.no_tracks"), Muted = true });
             // Bas du menu au-dessus de la ligne des temps (on devinait « Se termine à » au travers).
-            menu.OpenAbove(items, selected, panelFocus, panelX, panelW, BarY - 64, panelTitleText, panelNoteText, RowsShown);
+            menu.OpenAbove(items, selected, panelFocus, panelX, panelW, BarY - 64, panelTitleText, panelNoteText, RowsShown, panelKind == "sync");
             panelFocus = panelItems.Count > 0 ? menu.Focus : 0;
         }
 
@@ -1898,9 +1952,12 @@ namespace NativeAIO.Screens
         bool retimed, syncAsked, syncFirst, syncBusy, lifted;
         string syncStatus;           // null, hand, synced, retimed, unmatched
         SubtitleSync sync;
+        TextSync textSync;           // recalage par le texte (TextSync.cs), à la place du précédent quand c'est possible
+        int textMatched;             // paires retrouvées par le dernier recalage par le texte (page Synchronisation)
         Align.Curve curveA, curveB;  // courbes du recalage, créées une fois (près d'1 Mo chacune)
         List<Span> syncPending = new List<Span>();
         readonly List<Span> heardLines = new List<Span>(); // répliques de la référence reçues
+        readonly List<(string Text, int At, int Duration)> heardTexts = new List<(string, int, int)>(); // leur texte (300 dernières)
         int refTrack = -1, refHeardFor = -1;
         string realText, shownText, loadError, panelNoteText, earNote;
         int anchorPos, heardAt = -1, sawAt = -1, lineHeardAt, wantFocus = -1;
@@ -2109,14 +2166,22 @@ namespace NativeAIO.Screens
             return idx;
         }
 
-        // Répliques en cours à « at » (plusieurs peuvent se chevaucher).
+        // Répliques en cours à « at » (plusieurs peuvent se chevaucher). Un même texte n'est montré
+        // qu'une fois : certains fichiers écrivent chaque réplique deux fois.
         string CueText(int at)
         {
             int idx = CueAt(at);
             if (idx < 0) return null;
             string text = null;
-            for (int i = Math.Max(0, idx - 30); i <= idx; i++)
-                if (cues[i].End > at) text = text == null ? cues[i].Text : text + "\n" + cues[i].Text;
+            int from = Math.Max(0, idx - 30);
+            for (int i = from; i <= idx; i++)
+            {
+                if (cues[i].End <= at) continue;
+                bool shownAlready = false;
+                for (int j = from; j < i && !shownAlready; j++)
+                    shownAlready = cues[j].End > at && cues[j].Text == cues[i].Text;
+                if (!shownAlready) text = text == null ? cues[i].Text : text + "\n" + cues[i].Text;
+            }
             return text;
         }
 
@@ -2138,6 +2203,9 @@ namespace NativeAIO.Screens
             subtitleEvents++;
             if (!string.IsNullOrEmpty(text)) subTexts++;
             if (subtitleEvents <= 6) Probe.Log("subs", $"réplique {subtitleEvents} du lecteur : {text?.Length ?? 0} caractères, {duration} ms, à {PosAt(at)} ms");
+            // Texte complet des répliques du fichier (paquet de test seulement) : essai du calage
+            // d'une traduction sur la piste du MKV par ressemblance du texte.
+            if (!string.IsNullOrEmpty(text)) Probe.Log("cue", $"{PosAt(at)} {duration} {text.Replace("\n", " | ")}");
             if (subtitleChoice >= 0 && subtitleChoice < ServerBase)
             {
                 // Texte du fichier tel que la TV le donne : balises ASS ({\an8}…) et HTML
@@ -2160,7 +2228,18 @@ namespace NativeAIO.Screens
             if (subtitleChoice < ServerBase || refTrack < 0 || string.IsNullOrEmpty(text) || duration <= 0) return;
             int start = PosAt(at);
             var span = new Span(start, start + duration);
-            if (refHeardFor == refTrack) heardLines.Add(span);
+            if (refHeardFor == refTrack)
+            {
+                heardLines.Add(span);
+                heardTexts.Add((text, start, duration));
+                if (heardTexts.Count > 300) heardTexts.RemoveAt(0);
+            }
+            if (textSync != null)
+            {
+                FeedText(text, start, duration);
+                if (syncAsked && syncFirst && textSync != null) Notice(Lang.T("sub.notice_syncing_n", heardLines.Count), 600000);
+                return;
+            }
             if (sync != null && !sync.Done)
             {
                 syncPending.Add(span);
@@ -2175,8 +2254,12 @@ namespace NativeAIO.Screens
         // panneaux, ni commentaire), dans la langue du sous-titre si possible, normale avant
         // malentendants (auto-sync.ts). Les détails viennent du serveur quand on sait faire
         // correspondre ses pistes à celles du lecteur. -1 : aucune.
-        int ReferenceTrack(string lang)
+        int ReferenceTrack(string lang) => ReferenceTrack(lang, out _);
+
+        // sameLanguage : la piste trouvée est dans la langue demandée.
+        int ReferenceTrack(string lang, out bool sameLanguage)
         {
+            sameLanguage = false;
             if (player == null) return -1;
             PlayerTrackInfo t;
             int n;
@@ -2195,6 +2278,7 @@ namespace NativeAIO.Screens
                 int rank = (Subtitles.SameLanguage(lang, code) ? 0 : 2) + (kind == Subtitles.Kind.Normal ? 0 : 1);
                 if (rank < bestRank) { best = i; bestRank = rank; }
             }
+            sameLanguage = best >= 0 && bestRank < 2;
             return best;
         }
 
@@ -2208,31 +2292,118 @@ namespace NativeAIO.Screens
         }
 
         // Recalage automatique : lancé au chargement d'une piste du serveur (asked : demandé dans
-        // le menu, réponse attendue).
+        // le menu, réponse attendue). Par le texte quand la vidéo a une piste texte dans la
+        // langue de la piste affichée, ou de sa source pour une traduction (TextSync.cs) ;
+        // sinon par les seuls horaires (SubtitleSync.cs).
         void StartAutoSync(bool asked)
         {
             StopSync();
             MediaStream m = CurrentServerSub();
             if (m == null || cues == null || player == null) return;
-            refTrack = ReferenceTrack(m.Language);
+            bool same = false;
+            // Copie aux temps étirés (autre cadence d'image) : plus comparable au fichier source.
+            MediaStream src = retimed ? null : TranslationSource(m);
+            if (src != null) { refTrack = ReferenceTrack(src.Language, out same); if (!same) src = null; }
+            if (src == null) refTrack = ReferenceTrack(m.Language, out same);
             if (refTrack < 0) { Probe.Log("subs", "pas de piste texte du fichier : pas de recalage automatique"); return; }
-            if (refHeardFor != refTrack) { heardLines.Clear(); refHeardFor = refTrack; }
+            if (refHeardFor != refTrack) { heardLines.Clear(); heardTexts.Clear(); refHeardFor = refTrack; }
             try { player.SubtitleTrackInfo.Selected = refTrack; }
             catch (Exception e) { lastError = "référence : " + e.Message; refTrack = -1; return; }
-            if (curveA == null) { curveA = new Align.Curve(Subtitles.DelayLimit); curveB = new Align.Curve(Subtitles.DelayLimit); }
-            sync = new SubtitleSync(Spans(cues), curveA, curveB, asked);
             syncAsked = asked;
             syncFirst = true;
             syncTries = 0;
-            syncPending = new List<Span>(heardLines);
-            Probe.Log("subs", $"recalage automatique sur la piste {refTrack} du fichier ({heardLines.Count} répliques déjà reçues)" + (asked ? ", demandé" : ""));
             if (asked) Notice(Lang.T("sub.notice_syncing_n", heardLines.Count), 600000);
+            if (same && !retimed && src != null) LoadTextSource(src, m);
+            else if (same && !retimed) BeginTextSync(cues, "piste affichée");
+            else StartTimingSync();
+        }
+
+        // Recalage par les seuls horaires (les deux pistes peuvent être de langues différentes).
+        void StartTimingSync()
+        {
+            textSync = null;
+            if (curveA == null) { curveA = new Align.Curve(Subtitles.DelayLimit); curveB = new Align.Curve(Subtitles.DelayLimit); }
+            sync = new SubtitleSync(Spans(cues), curveA, curveB, syncAsked);
+            syncPending = new List<Span>(heardLines);
+            Probe.Log("subs", $"recalage automatique sur la piste {refTrack} du fichier ({heardLines.Count} répliques déjà reçues)" + (syncAsked ? ", demandé" : ""));
             Pump();
+        }
+
+        // Piste source d'une traduction : SubMaker nomme la sienne « Make French • » suivi du
+        // titre exact de la piste traduite, listée elle aussi, aux mêmes horaires (vu sur la
+        // TV, 2026-12-13). Le titre le plus long qui convient, dans une autre langue.
+        MediaStream TranslationSource(MediaStream m)
+        {
+            string t = m.Title;
+            if (string.IsNullOrEmpty(t)) return null;
+            MediaStream found = null;
+            foreach (MediaStream o in ServerSubs())
+            {
+                if (o == m || string.IsNullOrEmpty(o.Title) || Subtitles.SameLanguage(o.Language, m.Language)) continue;
+                if (!t.EndsWith(" • " + o.Title, StringComparison.Ordinal)) continue;
+                if (found == null || o.Title.Length > found.Title.Length) found = o;
+            }
+            return found;
+        }
+
+        // Fichier source d'une traduction : téléchargé, puis recalage par le texte s'il a bien
+        // les horaires de la traduction ; sinon recalage par les horaires.
+        async void LoadTextSource(MediaStream src, MediaStream m)
+        {
+            int choice = subtitleChoice;
+            List<Cue> got = null;
+            string error = null;
+            try
+            {
+                byte[] data = await Session.Client.GetFile(src.DeliveryUrl);
+                got = await Task.Run(() => Subtitles.Parse(Subtitles.Decode(data)));
+            }
+            catch (Exception e) { error = e is ApiError a ? "HTTP " + a.Status : e.GetType().Name; }
+            if (Closed || subtitleChoice != choice || CurrentServerSub() != m || sync != null || textSync != null || refTrack < 0) return;
+            guard.Run("TextSource", () =>
+            {
+                List<Cue> shown = cues;
+                if (error != null || shown == null || !TextSync.SameTimes(shown, got))
+                {
+                    Probe.Log("subs", "source de la traduction " + (error != null ? "non reçue : " + error : "aux horaires différents") + " : recalage par les horaires");
+                    StartTimingSync();
+                    return;
+                }
+                BeginTextSync(got, "source « " + src.Title + " »");
+            });
+        }
+
+        void BeginTextSync(List<Cue> reference, string what)
+        {
+            textSync = new TextSync(reference);
+            Probe.Log("subs", $"recalage par le texte sur la piste {refTrack} du fichier, référence : {what}, {reference.Count} répliques ({heardTexts.Count} déjà reçues)" + (syncAsked ? ", demandé" : ""));
+            foreach (var h in new List<(string Text, int At, int Duration)>(heardTexts))
+            {
+                if (textSync == null) break;
+                FeedText(h.Text, h.At, h.Duration);
+            }
+        }
+
+        // Réplique du fichier pour le recalage par le texte. Rien de trouvé après 60 répliques :
+        // recalage par les horaires à la place.
+        void FeedText(string text, int at, int duration)
+        {
+            TextSync t = textSync;
+            int? d = t.Add(text, at, duration);
+            if (t.LastPair != null && t.Matched <= 12) Probe.Log("subs", "texte : " + t.LastPair);
+            textMatched = t.Matched;
+            if (d != null) { TakeResult(new SyncResult { Delay = d }); return; }
+            if (!t.Found && t.Heard >= 60)
+            {
+                Probe.Log("subs", $"texte : rien d'établi en {t.Heard} répliques ({t.Matched} paires) : recalage par les horaires");
+                StartTimingSync();
+            }
         }
 
         void StopSync()
         {
             sync = null;
+            textSync = null;
             syncPending = new List<Span>();
         }
 
@@ -2302,6 +2473,7 @@ namespace NativeAIO.Screens
             {
                 // Réglé à la main : le recalage automatique n'y touche pas.
                 sync = null;
+                textSync = null;
                 Probe.Log("subs", $"recalage trouvé {ms} ms, ignoré (réglé à la main)");
                 if (retimed && syncFirst) Notice(Lang.T("sub.notice_retimed"), 4000);
                 return;
@@ -2309,7 +2481,7 @@ namespace NativeAIO.Screens
             int moved = ms - subDelay;
             Subtitles.SaveDelay(source.Id, SubKey(m), ms, false);
             subDelay = ms;
-            syncStatus = retimed ? "retimed" : "synced";
+            syncStatus = textSync != null ? "text" : retimed ? "retimed" : "synced";
             Probe.Log("subs", $"recalé à {ms} ms (déplacé de {moved} ms)");
             string text;
             if (retimed && syncFirst) text = moved != 0 && ms != 0 ? Lang.T("sub.notice_retimed_synced", Subtitles.Amount(ms)) : Lang.T("sub.notice_retimed");
@@ -2353,12 +2525,13 @@ namespace NativeAIO.Screens
             SetDelayByHand(subDelay + d * step, "pas à pas", true);
         }
 
-        string DelayLabel() => subDelay == 0 ? Lang.T("sub.in_sync") : Subtitles.Amount(subDelay);
+        string DelayLabel() => Subtitles.Amount(subDelay); // « 0,0 s » plutôt que « synchronisés » (demande de l'auteur, 2026-12-13)
 
         string SyncStatusText()
         {
+            if (syncStatus == "text") return Lang.T("sub.status_text", textMatched);
             if (syncStatus != null) return Lang.T("sub.status_" + syncStatus);
-            if (sync != null && !sync.Done) return Lang.T("sub.status_waiting", heardLines.Count);
+            if (textSync != null || (sync != null && !sync.Done)) return Lang.T("sub.status_waiting", heardLines.Count);
             if (cues != null && refTrack < 0) return Lang.T("sub.status_none");
             return null;
         }
@@ -2384,7 +2557,8 @@ namespace NativeAIO.Screens
                 case "sync":
                 {
                     panelTitleText = Lang.T("sub.sync");
-                    panelItems.Add(new PanelItem { Name = Lang.T("sub.delay_row", DelayLabel()), Detail = SyncStatusText(), Value = ActionValue, Step = StepDelay });
+                    // Gauche / Droite : − / + ; OK : remise à zéro (demande de l'auteur, 2026-12-13), dit par l'aide du bas.
+                    panelItems.Add(new PanelItem { Name = Lang.T("sub.delay_row", DelayLabel()), Detail = SyncStatusText(), Value = ActionValue, Step = StepDelay, Choose = () => SetDelayByHand(0, "remise à zéro") });
                     bool auto = CanAutoSync();
                     if (auto && syncStatus == "hand")
                         panelItems.Add(new PanelItem
@@ -2400,7 +2574,6 @@ namespace NativeAIO.Screens
                         });
                     panelItems.Add(new PanelItem { Name = Lang.T("sub.ear"), Value = ActionValue, Sub = true, Choose = () => { heardAt = sawAt = -1; earNote = Lang.T("sub.ear_start"); OpenPanel("ear"); } });
                     if (cues != null) panelItems.Add(new PanelItem { Name = Lang.T("sub.line"), Value = ActionValue, Sub = true, Choose = () => { lineHeardAt = Now(); OpenPanel("lines"); } });
-                    if (!auto && subDelay != 0) panelItems.Add(new PanelItem { Name = Lang.T("sub.reset"), Value = ActionValue, Choose = () => SetDelayByHand(0, "remise à zéro") });
                     panelNoteText = Lang.T("sub.sync_hint");
                     break;
                 }
@@ -2644,6 +2817,56 @@ namespace NativeAIO.Screens
             segments = all;
             offered = null;
             Probe.Log("ending", "segments retenus : " + SegmentsText());
+            PaintBarMarks();
+        }
+
+        // Un morceau dont aucune partie n'est éclaircie = chapitre au nom non reconnu.
+        void PaintBarMarks()
+        {
+            if (barTrack == null) return;
+            foreach (View v in barViews) { barTrack.Remove(v); v.Dispose(); }
+            barViews.Clear();
+            barPieces.Clear();
+            barPlayedX = -1;
+            int X(int ms) => durationMs > 0 ? (int)(BarW * Math.Max(0f, Math.Min(1f, ms / (float)durationMs))) : 0;
+            View Put(int x, int w, Color c)
+            {
+                var v = new View { Position = new Position(x, 0), Size = new Size(w, barH), BackgroundColor = c }.Rounded(barH / 2f);
+                barTrack.Add(v);
+                barViews.Add(v);
+                return v;
+            }
+            void Piece(int x0, int x1)
+            {
+                if (x1 <= x0) return;
+                Put(x0, x1 - x0, Theme.White(0.2f));
+                if (durationMs > 0)
+                    foreach (Skippable s in segments)
+                    {
+                        int s0 = Math.Max(x0, X(s.Start)), s1 = Math.Min(x1, X(s.End));
+                        if (s1 > s0) Put(s0, s1 - s0, Theme.White(0.45f));
+                    }
+                barPieces.Add((x0, x1, Put(x0, 0, Theme.AccentText)));
+            }
+            int start = 0;
+            if (durationMs > 0 && fileChapters != null && fileChapters.Count > 1)
+                foreach (Chapter c in fileChapters)
+                {
+                    int x = X(c.StartMs);
+                    if (x < start + 2 * BarGap || x > BarW - 2 * BarGap) continue;
+                    Piece(start, x - BarGap / 2);
+                    start = x + BarGap / 2;
+                }
+            Piece(start, BarW);
+            PaintBarPlayed(0);
+        }
+
+        // Partie lue : jusqu'à x dans chaque morceau.
+        void PaintBarPlayed(int x)
+        {
+            if (x == barPlayedX) return;
+            barPlayedX = x;
+            foreach (var (x0, x1, played) in barPieces) played.SizeWidth = Math.Max(0, Math.Min(x1, x) - x0);
         }
 
         string ChaptersText()
@@ -2678,6 +2901,7 @@ namespace NativeAIO.Screens
         {
             if (!started || leaving || asking || ended) return;
             int pos = positionMs;
+            if (similar == null && target.Type == "Movie" && durationMs > 0 && pos >= durationMs - SimilarLead) similar = AfterScreen.Load(target);
             int at = next != null ? PromptAt() : -1;
             if (at >= 0 && nextVersions == null && pos >= at - ListLead)
             {
@@ -2696,6 +2920,8 @@ namespace NativeAIO.Screens
                     if (ActionOf(s) != "none" && pos >= s.Start && pos < s.End - 1000) { inside = s; break; }
             if (inside != offered)
             {
+                // Passage laissé la première fois, regardé jusqu'au bout (et pas quitté en reculant).
+                if (offered != null && pos >= offered.End - 1000) NoteFirst(offered);
                 offered = inside;
                 offeredAt = clock.ElapsedMilliseconds;
                 if (inside != null && ActionOf(inside) == "skip" && autoSkipped.Add(inside))
@@ -2751,10 +2977,16 @@ namespace NativeAIO.Screens
             }
         }
 
+        void NoteFirst(Skippable s)
+        {
+            if (ActionOf(s) == "first") FirstTime.Note(target, s.Type);
+        }
+
         void Skip()
         {
             Skippable s = offered;
             if (s == null || player == null) return;
+            NoteFirst(s);
             Probe.Log("ending", $"segment {s.Type} passé à {positionMs} ms, vers {s.End} ms");
             offered = null;
             if (zone == Zone.Skip) zone = Zone.Bar;
@@ -3183,8 +3415,12 @@ namespace NativeAIO.Screens
             barTrack.Size = new Size(BarW, h);
             barTrack.PositionY = BarY - h / 2 + 3;
             barTrack.Rounded(h / 2f);
-            barPlayed.Size = new Size((int)(BarW * f), h);
-            barPlayed.Rounded(h / 2f);
+            if (h != barH)
+            {
+                barH = h;
+                foreach (View v in barViews) { v.SizeHeight = h; v.Rounded(h / 2f); }
+            }
+            PaintBarPlayed((int)(BarW * f));
             barThumb.Position = new Position(Margin + (int)(BarW * f) - 8, BarY + 3 - 8);
             if (onBar) barThumb.Show(); else barThumb.Hide();
             playIcon.ResourceUrl = Icon(IsPlaying() ? "pause" : "play_lu");

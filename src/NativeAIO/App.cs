@@ -17,7 +17,7 @@ namespace NativeAIO
     class App : NUIApplication
     {
         public const string DisplayName = "Native AIO"; // nom affiché (module 15)
-        public const string AppVersion = "1.3.0"; // à garder égale à celle de tizen-manifest.xml
+        public const string AppVersion = "1.3.1"; // à garder égale à celle de tizen-manifest.xml
         public static new App Current { get; private set; }
 
         Navigator nav;
@@ -25,6 +25,7 @@ namespace NativeAIO
         Sidebar sidebar;
         LinkBanner linkBanner;
         ReminderBox reminderBox;
+        Ambient ambient;
         readonly HashSet<string> keysTaken = new HashSet<string>(); // touches prises par la fenêtre d'un rappel
 
         protected override void OnCreate()
@@ -77,6 +78,11 @@ namespace NativeAIO
                 sidebar.ApplyTheme();
             };
 
+            // Écran de veille : au-dessus des écrans et de la barre, sous la fenêtre d'un rappel.
+            ambient = new Ambient(nav, on => { screens.PositionX = on ? 1920 : 0; ArtLayer.Aside(on); });
+            win.Add(ambient.View);
+            nav.Changed += () => ambient.ScreenChanged();
+
             // Rappels de la TV en direct (étape 3c) : fenêtre au-dessus des écrans et de la barre.
             reminderBox = new ReminderBox(nav, WatchReminder);
             win.Add(reminderBox.View);
@@ -108,6 +114,7 @@ namespace NativeAIO
             Crash.Pause();
             pausedAt = DateTime.UtcNow;
             reminderBox?.Pause(true);
+            ambient?.Pause(true);
             nav?.Top?.OnAppPause();
         }
 
@@ -118,6 +125,7 @@ namespace NativeAIO
             Crash.Resume();
             nav?.Top?.OnAppResume();
             reminderBox?.Pause(false);
+            ambient?.Pause(false);
             if (pausedAt != null && DateTime.UtcNow - pausedAt.Value >= TimeSpan.FromMinutes(30)) AskWhoAgain();
             pausedAt = null;
         }
@@ -158,6 +166,7 @@ namespace NativeAIO
         public void NoteKey(string key)
         {
             Probe.Log("key", key + " (champ)");
+            ambient.Touch();
             measure.KeyDown(key);
         }
 
@@ -176,6 +185,7 @@ namespace NativeAIO
         void HandleKeyUp(string key, string origin)
         {
             Probe.Log("keyup", key + origin);
+            if (ambient.KeyUp(key)) return;
             if (keysTaken.Remove(key)) return;
             if (sidebar.Focused) return;
             nav.Top?.OnKeyUp(key);
@@ -203,6 +213,9 @@ namespace NativeAIO
             nav.Section(null);
             return "ok";
         }
+
+        // Écran de veille sans attendre 15 min (sonde, essai).
+        public string ProbeAmbient() => ambient.ProbeStart();
 
         // Fenêtre « Nouvelle version disponible » montrée telle quelle (sonde, essai).
         public string ProbeUpdate(string version)
@@ -285,10 +298,13 @@ namespace NativeAIO
             // Fenêtre d'un rappel ouverte : elle prend toutes les touches (sauf la rouge).
             if (reminderBox.IsOpen && key != "XF86Red")
             {
+                ambient.Touch();
                 keysTaken.Add(key);
                 if (!reminderBox.OnKey(key)) KeyIgnored();
                 return;
             }
+            // Écran de veille affiché : n'importe quelle touche le ferme, sans autre effet.
+            if (ambient.Key(key)) { KeyIgnored(); return; }
             if (key == "XF86Back" || key == "Escape")
             {
                 if (sidebar.Focused) { sidebar.Leave(); return; }

@@ -3,13 +3,15 @@
 // - à gauche, le texte tapé et un clavier dans l'application (AZERTY en français,
 //   QWERTY en anglais), sans le clavier de la TV ;
 // - à droite, avant de taper : les recherches récentes en pastilles, « Reprendre » et les
-//   3 premiers catalogues de l'accueil ; à partir de 2 lettres, 0,4 s après la dernière :
+//   3 premiers catalogues de l'accueil ; à partir de 2 lettres, 1 s après la dernière :
 //   une rangée Films et séries mélangés, ou deux rangées (réglage combineSearch du compte),
 //   « Dans le même esprit que » le titre regardé (sinon le premier résultat), puis
 //   Personnes (demande de l'auteur), puis Chaînes de la TV en direct (étape 2, comme le web :
 //   rangée « Chaînes » après les personnes, sauf si le réglage « TV en direct » la masque ;
 //   cartes en largeur au logo centré, nom et numéro dessous ; OK ouvre la chaîne en plein écran).
-//   Résultats triés par correspondance avec le texte tapé ;
+//   Résultats triés par correspondance avec le texte tapé. Aucun titre trouvé : la recherche
+//   est refaite avec le titre connu le plus proche (Core/Spelling.cs), dit dans le titre de
+//   la rangée ;
 // - sous le clavier, la fiche du titre regardé (sinon du premier de l'écran) : son image
 //   en largeur avec le logo dessus, comme une carte ouverte de l'accueil, puis ses
 //   informations et son résumé (choix de l'auteur après essai). Couleurs, tailles et focus : la
@@ -22,6 +24,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using Tizen.Applications;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
@@ -42,7 +45,7 @@ namespace NativeAIO.Screens
         // dans une boîte de 60 px, cartes 12 px plus bas.
         const int SectionTitleH = 72, SectionLabelH = 60, SectionGap = 28, ScrollMargin = 40;
         const float SectionSize = 33, KeySize = 22; // lettres du clavier : 22 pt (choix validé, module 14)
-        const int MinLength = 2, HistoryMax = 12, SearchDelayMs = 400, ScrollMs = 350, SlideMs = Theme.Slide;
+        const int MinLength = 2, HistoryMax = 12, SearchDelayMs = 1000, ScrollMs = 350, SlideMs = Theme.Slide;
         // Sous une affiche : titre 18 pt, année 15 pt grise dessous (comme Favoris).
         const int TitleH = 34, CaptionH = 28;
         const int KeyBudgetMs = 8; // touches créées par tour de boucle, dans cette limite
@@ -140,6 +143,19 @@ namespace NativeAIO.Screens
         int gen;
         List<string> history;
 
+        // Faute de frappe : titre proche du texte tapé et ses résultats, demandés en même temps que
+        // la recherche et montrés seulement si elle ne donne aucun titre.
+        class Fix
+        {
+            public string Name;
+            public readonly Dictionary<string, Task<ItemsResult>> Results = new Dictionary<string, Task<ItemsResult>>(); // par sorte de rangée
+        }
+
+        Task<Fix> fixing;
+        string corrected; // titre dont les résultats sont montrés à la place de ceux du texte tapé
+        int titlesLeft;   // rangées de titres encore attendues
+        bool titlesFound;
+
         // Mesures (panneau, touche rouge).
         readonly Stopwatch clock = Stopwatch.StartNew();
         int imagesAsked, imagesShown;
@@ -201,6 +217,7 @@ namespace NativeAIO.Screens
             foreach (Key k in keys) if (k.Label != null) k.Label.Text = KeyText(k);
             ShowTyped();
             if (similar != null) similar.TitleText = Lang.T("search.similar", similarName);
+            if (corrected != null) NameCorrected();
             foreach (Entry s in AllSections())
             {
                 s.Title.Text = s.TitleText ?? (s.TitleKey != null ? Lang.T(s.TitleKey) : "");
@@ -212,7 +229,7 @@ namespace NativeAIO.Screens
         }
 
         public override void OnShow() => Measure.Note = NoteText;
-        public override void OnHide() { Measure.Note = null; cardMenu?.Hide(); }
+        public override void OnHide() { Measure.Note = null; cardMenu?.Hide(); KeepSearch(); }
         public override bool OnKeyUp(string key) => cardMenu.KeyUp(key);
         public override bool OnBack() => cardMenu.Back();
 
@@ -341,7 +358,7 @@ namespace NativeAIO.Screens
                 case KeyKind.Char: typed += k.Text; break;
                 case KeyKind.Space: if (typed.Length > 0 && !typed.EndsWith(" ")) typed += " "; break;
                 case KeyKind.Erase: if (typed.Length > 0) typed = typed.Substring(0, typed.Length - 1); else { Ignored(); return; } break;
-                case KeyKind.Clear: if (typed.Length > 0) typed = ""; else { Ignored(); return; } break;
+                case KeyKind.Clear: if (typed.Length > 0) { KeepSearch(); typed = ""; } else { Ignored(); return; } break;
             }
             OnTyped();
         }
@@ -360,7 +377,8 @@ namespace NativeAIO.Screens
             }
         }
 
-        // Moins de 2 lettres : tout de suite (aucune demande) ; sinon 0,4 s après la dernière.
+        // Moins de 2 lettres : tout de suite (aucune demande) ; sinon 1 s après la dernière (comme le
+        // web) : le serveur mène à bout chaque recherche, même dépassée.
         void OnTyped()
         {
             ShowTyped();
@@ -524,8 +542,13 @@ namespace NativeAIO.Screens
             foreach (Entry s in Results()) Drop(s);
             mixed = movies = shows = people = channels = similar = null;
             similarFor = null;
+            corrected = null;
+            fixing = null;
+            titlesFound = false;
             if (q.Length >= MinLength)
             {
+                titlesLeft = split ? 2 : 1;
+                fixing = FindFix(q, split ? new[] { "Movie", "Series" } : new[] { "Movie,Series" }, gen);
                 if (split)
                 {
                     movies = NewSection(Kind.Posters, "search.movies", "Movie");
@@ -578,6 +601,7 @@ namespace NativeAIO.Screens
                     s.Failed = true;
                     s.Time = Lang.T("search.panel_failed");
                     s.Message.Text = Lang.T("search.failed");
+                    if (IsTitles(s)) { titlesLeft--; titlesFound = true; } // pas de correction sur un échec
                     Layout();
                     return;
                 }
@@ -599,11 +623,91 @@ namespace NativeAIO.Screens
                 // Charles de Gaulle d'abord) ; les titres sont triés par correspondance.
                 if (s != people) list = ByMatch(list, words);
                 Probe.Log("search", s.Types + " « " + q + " » : " + received + " reçus, " + list.Count + " gardés, " + ms + " ms");
+                if (IsTitles(s))
+                {
+                    titlesLeft--;
+                    if (list.Count > 0) titlesFound = true;
+                    // Aucun titre : la rangée reste en « Recherche… » le temps de la correction.
+                    if (titlesLeft == 0 && !titlesFound) { Correct(s, ms, g); Layout(); return; }
+                }
                 Fill(s, list, ms);
                 if (s != people && s != channels && similarFor == null && list.Count > 0) ShowSimilar(list[0]);
                 Layout();
             });
         }
+
+        bool IsTitles(Entry s) => s != null && (s == mixed || s == movies || s == shows);
+
+        // Titre proche du texte tapé, puis ses résultats, demandés sans attendre la fin de la
+        // recherche (1 à 6 s sur le serveur). Null s'il n'y a rien à corriger.
+        async Task<Fix> FindFix(string q, string[] types, int g)
+        {
+            try
+            {
+                long t0 = clock.ElapsedMilliseconds;
+                string name = await Spelling.Nearest(q, Library.TitleHints);
+                if (name == null || Closed || g != gen) return null;
+                Probe.Log("search", "« " + q + " » : titre proche « " + name + " », " + (clock.ElapsedMilliseconds - t0) + " ms");
+                var fix = new Fix { Name = name };
+                foreach (string t in types) fix.Results[t] = Library.Search(name, t);
+                return fix;
+            }
+            catch (Exception e)
+            {
+                Probe.Log("search", "titre proche : échec " + e.GetType().Name);
+                return null;
+            }
+        }
+
+        // Aucun titre pour le texte tapé : ceux du titre proche, sinon « Rien trouvé ».
+        async void Correct(Entry last, long ms, int g)
+        {
+            long t0 = clock.ElapsedMilliseconds;
+            var found = new List<KeyValuePair<Entry, List<Item>>>();
+            Fix fix = fixing == null ? null : await fixing;
+            if (Closed || g != gen) return;
+            if (fix != null)
+                foreach (Entry s in new[] { mixed, movies, shows })
+                {
+                    if (s == null) continue;
+                    ItemsResult r = null;
+                    try { r = await fix.Results[s.Types]; }
+                    catch (Exception e) { Probe.Log("search", "« " + fix.Name + " » : échec " + e.GetType().Name); }
+                    if (Closed || g != gen) return;
+                    List<Item> list = ByMatch(Titles(new List<Item>(r?.Items ?? new Item[0])), Words(fix.Name));
+                    if (list.Count > 0) found.Add(new KeyValuePair<Entry, List<Item>>(s, list));
+                }
+            Guard("Correct", () =>
+            {
+                ms += clock.ElapsedMilliseconds - t0;
+                if (!found.Exists(f => f.Key == last)) Fill(last, new List<Item>(), ms);
+                if (found.Count > 0)
+                {
+                    corrected = fix.Name;
+                    NameCorrected();
+                    foreach (var f in found) Fill(f.Key, f.Value, ms);
+                    Probe.Log("search", "corrigé en « " + corrected + " » : " + found[0].Value.Count + " titres, " + ms + " ms en tout");
+                    if (similarFor == null) ShowSimilar(found[0].Value[0]);
+                }
+                Layout();
+            });
+        }
+
+        // « Résultats pour « … » » en titre de rangée ; précédé de la sorte s'il y a deux rangées.
+        void NameCorrected()
+        {
+            foreach (Entry s in new[] { mixed, movies, shows })
+            {
+                if (s == null) continue;
+                string text = Lang.T("search.corrected", corrected);
+                s.TitleText = s == mixed ? text : Lang.T(s.TitleKey) + " · " + text;
+                s.Title.Text = s.TitleText;
+            }
+        }
+
+        // Recherche retenue dans l'historique à l'ouverture d'un résultat : le titre corrigé pour un
+        // titre, le texte tapé pour une personne ou une chaîne.
+        string TermOf(Entry s) => corrected != null && s.Kind == Kind.Posters ? corrected : query;
 
         void Fill(Entry s, List<Item> list, long ms)
         {
@@ -679,23 +783,7 @@ namespace NativeAIO.Screens
         }
 
         // Mots d'un nom, sans accents ni majuscules (nameWords du web).
-        static List<string> Words(string text)
-        {
-            string s = text ?? "";
-            try { s = s.Normalize(NormalizationForm.FormD); }
-            catch (Exception) { }
-            var words = new List<string>();
-            var sb = new StringBuilder();
-            foreach (char c in s)
-            {
-                UnicodeCategory cat = CharUnicodeInfo.GetUnicodeCategory(c);
-                if (cat == UnicodeCategory.NonSpacingMark || cat == UnicodeCategory.SpacingCombiningMark || cat == UnicodeCategory.EnclosingMark) continue;
-                if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
-                else if (sb.Length > 0) { words.Add(sb.ToString()); sb.Clear(); }
-            }
-            if (sb.Length > 0) words.Add(sb.ToString());
-            return words;
-        }
+        static List<string> Words(string text) => Spelling.Words(text);
 
         Entry NewSection(Kind kind, string titleKey, string types)
         {
@@ -824,9 +912,10 @@ namespace NativeAIO.Screens
 
         // ---- Historique (12 termes par utilisateur, sur cette TV) ----
 
-        static string HistoryKey => "search.history." + Session.UserId;
+        // Clé prise à l'ouverture : l'écran peut se fermer après un changement d'utilisateur.
+        readonly string HistoryKey = "search.history." + Session.UserId;
 
-        static List<string> LoadHistory()
+        List<string> LoadHistory()
         {
             try
             {
@@ -842,10 +931,20 @@ namespace NativeAIO.Screens
             Store.Set(HistoryKey, string.Join("\n", history)); // hors du fil d'interface
         }
 
+        // Recherche qui a donné des résultats, retenue quand on va vers eux, quand on efface le texte
+        // ou quand on quitte l'écran (demande de l'auteur ; le web attend l'ouverture d'un résultat).
+        // Pas à chaque pause de la frappe : « fam », « fami »… y seraient aussi.
+        void KeepSearch()
+        {
+            if (query.Length < MinLength || query != typed.Trim()) return;
+            foreach (Entry s in Results())
+                if (s != similar && s.Tiles.Count > 0) { AddHistory(corrected ?? query); return; }
+        }
+
         void AddHistory(string term)
         {
             term = (term ?? "").Trim();
-            if (term.Length < MinLength) return;
+            if (term.Length < MinLength || (history.Count > 0 && history[0] == term)) return; // déjà en tête
             history.RemoveAll(t => string.Equals(t, term, StringComparison.OrdinalIgnoreCase));
             history.Insert(0, term);
             if (history.Count > HistoryMax) history.RemoveRange(HistoryMax, history.Count - HistoryMax);
@@ -1361,6 +1460,7 @@ namespace NativeAIO.Screens
                     // Bout de la rangée : à droite, sur le dernier arrêt regardé.
                     if (stops.Count == 0) { Ignored(); return true; }
                     focus = lastRight ?? stops[0];
+                    KeepSearch();
                     Refocus();
                     return true;
                 }
@@ -1446,7 +1546,7 @@ namespace NativeAIO.Screens
             Tile t = s.Tiles[s.Col];
             cardMenu.Press(t.Item, () =>
             {
-                if (!browse.Contains(s)) AddHistory(query);
+                if (!browse.Contains(s)) AddHistory(TermOf(s));
                 Nav.Push(ItemScreen.For(t.Item));
             }, t.Frame);
         }

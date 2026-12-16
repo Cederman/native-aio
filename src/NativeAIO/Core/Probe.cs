@@ -235,6 +235,9 @@ namespace NativeAIO.Core
                         string uv = string.IsNullOrEmpty(q["v"]) ? "9.9.9" : q["v"];
                         await Send(res, await OnUi(() => App.Current.ProbeUpdate(uv)));
                         break;
+                    case "/ambient":
+                        await Send(res, await OnUi(() => App.Current.ProbeAmbient()));
+                        break;
                     case "/crash":
                         // Essai du rapport de plantage (module 18) : erreur .NET non interceptée.
                         await Send(res, "ok");
@@ -295,7 +298,7 @@ namespace NativeAIO.Core
                         break;
                     default:
                         res.StatusCode = 404;
-                        await Send(res, "/metrics /events?since=N /key?k=Down /shot /gc /reset /quit /open?id= /play?id=&max= /home /crash /text?v= /link?down=S /remind?ch=&name=&title=&in=S /fail?kind=error|refuse|stall /light?on=1|0");
+                        await Send(res, "/metrics /events?since=N /key?k=Down /shot /gc /reset /quit /open?id= /play?id=&max= /home /ambient /crash /text?v= /link?down=S /remind?ch=&name=&title=&in=S /fail?kind=error|refuse|stall /light?on=1|0");
                         break;
                 }
             }
