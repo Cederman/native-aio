@@ -60,7 +60,11 @@ namespace NativeAIO.Ui
                         if (w > 0 && h > 0)
                         {
                             px = new byte[w * h * bpp];
+#if TIZEN5
+                            Marshal.Copy(Tizen5.Pixels(pb), px, 0, px.Length);
+#else
                             Marshal.Copy(pb.GetBuffer(), px, 0, px.Length);
+#endif
                         }
                     }
                 }

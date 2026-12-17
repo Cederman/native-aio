@@ -32,6 +32,9 @@ namespace NativeAIO
         {
             Probe.Boot("OnCreate");
             base.OnCreate();
+#if TIZEN5 && PROBE
+            Tizen5.TvDensity();
+#endif
             Current = this;
             Lang.Init();
             Probe.Boot("langue lue");

@@ -43,6 +43,7 @@ The player screenshot is a composite: the TV does not capture video, so the real
 
 - An AIOStreams server with its Jellyfin-compatible API ("Jellyfin apps" in the AIOStreams configuration).
 - A Samsung TV running Tizen. Native AIO targets Tizen 6.0 (2021 models) and later. The author tests it on one 2021 model running Tizen 6.0. A user reports that it works on a 2024 model running Tizen 9 (exact model and extent of testing unknown). Other models and Tizen versions are untested.
+- **Experimental: Tizen 5.0 (2019 models)**, with a separate package. It has only been tested on a Tizen 5.0 emulator, never on a real TV: sign-in, browsing, trailers and playback work there; smoothness, live TV and the physical remote are not verified. Tizen 5.5 (2020 models) is untested; this package is the one to try. Reports are welcome, including when it works: open an issue with your TV model.
 
 ## Translations
 
@@ -50,7 +51,10 @@ Most texts in other languages come from the translations of the AIOStreams web a
 
 ## Install
 
-Download `io.github.thomasrtg.nativeaio-<version>.tpk` from the [Releases](https://github.com/thomasrtg/native-aio/releases) page.
+Download the package for your TV from the [Releases](https://github.com/thomasrtg/native-aio/releases) page:
+
+- Tizen 6.0 and later: `io.github.thomasrtg.nativeaio-<version>.tpk`
+- Tizen 5.0 and 5.5 (experimental): `io.github.thomasrtg.nativeaio-<version>-tizen5.tpk`
 
 A Tizen package has to be signed with a certificate that the TV accepts, so it cannot be installed as is. The author installs it with **[Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung)**, which finds the TV, creates the signing certificate and installs the package, without Tizen Studio:
 
@@ -70,6 +74,8 @@ dotnet build -c Release
 ```
 
 The package is written to `src/NativeAIO/bin/Release/tizen80/io.github.thomasrtg.nativeaio-<version>.tpk`. Install it as described above.
+
+For the Tizen 5.0 package, run `dotnet build -c Release -p:Tizen5=true`. It is written to `src/NativeAIO/bin/tizen5/Release/tizen50/io.github.thomasrtg.nativeaio-<version>-tizen5.tpk`. The code is the same; `Ui/Tizen5.cs` and `Ui/Corners5.cs` replace what Tizen 5.0 lacks.
 
 For development only, `dotnet build -c Release -p:Probe=true` builds a separate test package, `src/NativeAIO/bin/probe/Release/tizen80/io.github.thomasrtg.nativeaio-<version>-probe.tpk`, with a probe (`Core/Probe.cs`): a small HTTP server on `127.0.0.1:8123` that reads measures, simulates keys and captures the screen. Do not use it day to day and never publish it: any app on the TV could reach the probe.
 

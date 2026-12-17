@@ -85,7 +85,7 @@ namespace NativeAIO.Ui
             for (View cur = v; cur != null; cur = cur.GetParent() as View)
             {
                 float cw = cur.SizeWidth, ch = cur.SizeHeight, sx = cur.ScaleX, sy = cur.ScaleY;
-                Position pivot = cur.PivotPoint;
+                var pivot = cur.PivotPoint;
                 float ox = cur.PositionX - (cur.PositionUsesPivotPoint ? pivot.X * cw : 0);
                 float oy = cur.PositionY - (cur.PositionUsesPivotPoint ? pivot.Y * ch : 0);
                 l = ox + pivot.X * cw + (l - pivot.X * cw) * sx;

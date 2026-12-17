@@ -173,7 +173,11 @@ namespace NativeAIO.Core
                 {
                     string tmp = path + ".tmp";
                     File.WriteAllText(tmp, b.ToString());
+#if TIZEN5
+                    Tizen5.MoveOver(tmp, path);
+#else
                     File.Move(tmp, path, true);
+#endif
                 }
                 catch (Exception) { }
             }

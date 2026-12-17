@@ -19,6 +19,9 @@ namespace NativeAIO.Ui
         static Action<View, float> Find()
         {
             var setter = typeof(View).GetProperty("CornerRadius")?.GetSetMethod();
+#if TIZEN5
+            if (setter == null) return Corners5.Set; // Tizen 5.0 : dessinés par l'application
+#endif
             if (setter == null) return (v, r) => { };
             var type = setter.GetParameters()[0].ParameterType;
             if (type == typeof(float))

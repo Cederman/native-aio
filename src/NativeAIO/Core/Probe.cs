@@ -47,7 +47,9 @@ namespace NativeAIO.Core
         public static bool On => on;
         static SynchronizationContext ui;
         static HttpListener listener;
+#if !TIZEN5
         static Capture capture; // gardée dans un champ pendant la capture
+#endif
 
         // Millisecondes depuis le démarrage de l'application.
         public static long Now => clock.ElapsedMilliseconds;
@@ -111,8 +113,10 @@ namespace NativeAIO.Core
         {
 #if PROBE
             lock (gate) { if (bootSeen.Contains(step)) return; }
+#if !TIZEN5
             try { Window.Instance.AddFramePresentedCallback(id => Boot(step), 0); }
             catch (Exception) { }
+#endif
 #endif
         }
 
@@ -350,6 +354,10 @@ namespace NativeAIO.Core
         // Capture de toute la fenêtre NUI (la vidéo, dessinée dessous, n'y est pas).
         static async Task Shot(HttpListenerResponse res)
         {
+#if TIZEN5
+            res.StatusCode = 501;
+            await Send(res, "capture absente de l'API 5 : capturer la fenêtre de l'émulateur");
+#else
             string path = System.IO.Path.Combine(Tizen.Applications.Application.Current.DirectoryInfo.Data, "probe-shot.jpg");
             var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             await OnUi(() =>
@@ -374,6 +382,7 @@ namespace NativeAIO.Core
             res.ContentLength64 = data.Length;
             await res.OutputStream.WriteAsync(data, 0, data.Length);
             res.Close();
+#endif
         }
 
         static async Task Send(HttpListenerResponse res, string text, string type = "text/plain")

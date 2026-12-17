@@ -20,8 +20,33 @@
     <PathMap>$(MSBuildProjectDirectory)=/NativeAIO</PathMap>
   </PropertyGroup>
 
+  <!-- Version à part pour Tizen 5.0 (API 5) : « -p:Tizen5=true », seule ou avec « -p:Probe=true ».
+       Même code ; ce qui manque à l'API 5 est dans Ui/Tizen5.cs. Paquet :
+       bin/tizen5/Release/tizen50/io.github.thomasrtg.nativeaio-<version>-tizen5.tpk -->
+  <PropertyGroup Condition="'$(Tizen5)' == 'true'">
+    <TargetFramework>tizen50</TargetFramework>
+    <DefineConstants>$(DefineConstants);TIZEN5</DefineConstants>
+    <Tizen5Dir>tizen5</Tizen5Dir>
+    <Tizen5Dir Condition="'$(Probe)' == 'true'">tizen5-probe</Tizen5Dir>
+    <BaseOutputPath>bin\$(Tizen5Dir)\</BaseOutputPath>
+    <IntermediateOutputPath>obj\$(Tizen5Dir)\$(Configuration)\</IntermediateOutputPath>
+    <TizenManifestFile>$(IntermediateOutputPath)tizen-manifest.xml</TizenManifestFile>
+  </PropertyGroup>
+
+  <!-- Même manifeste, avec la version d'API de Tizen 5.0. -->
+  <Target Name="Tizen5Manifest" BeforeTargets="BeforeBuild" Condition="'$(Tizen5)' == 'true'">
+    <WriteLinesToFile File="$(TizenManifestFile)" Overwrite="true"
+                      Lines="$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\tizen-manifest.xml').Replace('api-version=&quot;6.0&quot;', 'api-version=&quot;5.0&quot;').Replace(';', '%3B'))" />
+  </Target>
+
+  <Target Name="NameTizen5Package" AfterTargets="_TizenResolveTpkPackageName" Condition="'$(Tizen5)' == 'true'">
+    <PropertyGroup>
+      <SignedTpkFile>$(OutputPath)$(TizenPackageName)-$(TizenPackageVersion)-$(Tizen5Dir)$(TpkFileExt)</SignedTpkFile>
+    </PropertyGroup>
+  </Target>
+
   <!-- Nom du paquet de test : « -probe » ajouté au nom calculé par Tizen.NET.Sdk. -->
-  <Target Name="NameProbePackage" AfterTargets="_TizenResolveTpkPackageName" Condition="'$(Probe)' == 'true'">
+  <Target Name="NameProbePackage" AfterTargets="_TizenResolveTpkPackageName" Condition="'$(Probe)' == 'true' And '$(Tizen5)' != 'true'">
     <PropertyGroup>
       <SignedTpkFile>$(OutputPath)$(TizenPackageName)-$(TizenPackageVersion)-probe$(TpkFileExt)</SignedTpkFile>
     </PropertyGroup>

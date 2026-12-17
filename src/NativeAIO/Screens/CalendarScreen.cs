@@ -280,7 +280,10 @@ namespace NativeAIO.Screens
                     if (d < bestD) { bestD = d; best = cells[i]; }
                 }
                 if (best == null) return false;
+                bool made = best.Root == null;
                 Fill(best);
+                // Case créée après la case regardée : elle passerait par-dessus son contour.
+                if (made) grown?.Root?.RaiseToTop();
             }
             return true;
         }

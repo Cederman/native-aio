@@ -27,10 +27,18 @@ namespace NativeAIO.Core
 
         // Coupure simulée par la sonde (/link?down=S) : demandes et vérifications échouent.
         static long fakeUntil;
+#if TIZEN5
+        public static bool Faked => Tizen5.Ticks < Interlocked.Read(ref fakeUntil);
+#else
         public static bool Faked => Environment.TickCount64 < Interlocked.Read(ref fakeUntil);
+#endif
         public static void Fake(int seconds)
         {
+#if TIZEN5
+            Interlocked.Exchange(ref fakeUntil, Tizen5.Ticks + seconds * 1000L);
+#else
             Interlocked.Exchange(ref fakeUntil, Environment.TickCount64 + seconds * 1000L);
+#endif
             Probe.Log("link", $"coupure simulée pendant {seconds} s");
             Failed();
         }

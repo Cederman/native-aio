@@ -127,7 +127,9 @@ namespace NativeAIO.Core
         {
             if (watching) return;
             watching = true;
+#if !TIZEN5 // pas de rappel par image en API 5 : durées d'affichage non mesurées
             Window.Instance.AddFramePresentedCallback(OnFrame, 0);
+#endif
         }
 
         // Mémoire réellement occupée par l'application (VmRSS), en Mo.

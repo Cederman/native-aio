@@ -41,7 +41,11 @@ namespace NativeAIO.Ui
             map.Add(GradientVisualProperty.EndPosition, new PropertyValue(horizontal ? new Vector2(0.5f, 0f) : new Vector2(0f, 0.5f)));
             map.Add(GradientVisualProperty.StopOffset, new PropertyValue(offsets));
             map.Add(GradientVisualProperty.StopColor, new PropertyValue(colors));
+#if TIZEN5 // pas de dégradé arrondi en API 5
+            if (radius > 0) map = Corners5.Gradient(horizontal, alpha, color, radius);
+#else
             if (radius > 0) map.Add(Visual.Property.CornerRadius, new PropertyValue(radius));
+#endif
             return new View { Position = at, Size = size, Background = map };
         }
 
