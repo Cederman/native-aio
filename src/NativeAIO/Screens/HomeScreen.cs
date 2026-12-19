@@ -1793,6 +1793,7 @@ namespace NativeAIO.Screens
             Guard("TrailerLoad", () =>
             {
                 trailerCard = card;
+                if (follow) hero?.PrepareVideo();
                 Rectangle r = follow && hero != null ? hero.VideoRect : new Rectangle(Left, TrackY, OW, OH);
                 trailer.Load(urls, r.X, r.Y, r.Width, r.Height);
             });
