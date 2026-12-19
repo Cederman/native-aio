@@ -97,9 +97,8 @@ namespace NativeAIO.Screens
             public List<string> LandCandidates; // images en largeur possibles, essayées dans l'ordre
             public int LandTry;
             public double Pct; // avancement, 100 si vu
-            // Carte à ±2 du focus : son image en largeur et son logo sont confiés à la TV
-            // (les autres sont seulement téléchargés sur le disque).
-            public bool Near, LandRequested;
+            public bool Near; // carte à ±2 du focus, image en largeur et logo confiés à la TV
+            public bool LandRequested; // l'aperçu peut être demandé avant les autres images
             public bool LandReady, LandFailed, ClosedReady, LogoReady, LogoFailed;
             public bool TitleInImage; // vignette « Thumb » : le titre est déjà dessiné dans l'image
             public bool Veiled; // carte fermée : copie floue de l'image de l'épisode (Ui/Spoilers.cs)
@@ -1324,9 +1323,9 @@ namespace NativeAIO.Screens
         // d'abord), construire les rangées qui entrent dans la zone.
         // Même en rafale, maintenir la fenêtre de rangées autour du focus. Sinon
         // construire la rangée sur la touche suivante peut bloquer le fil principal.
+        bool DeferRequests => navigating && !follow;
         bool HasWork => previews.Count > 0 || toDrop.Count > 0 || toBuild.Count > 0 ||
-            (!movingFast && (pendingTexts != null || toShow.Count > 0)) ||
-            ((!navigating || follow && !movingFast) && toRequest.Count > 0);
+            (!movingFast && (pendingTexts != null || toShow.Count > 0 || (!DeferRequests && toRequest.Count > 0)));
 
         void EnsureBuilder()
         {
@@ -1403,7 +1402,7 @@ namespace NativeAIO.Screens
                 DropRow();
                 return;
             }
-            if (navigating && !follow)
+            if (DeferRequests)
             {
                 if (toBuild.Count > 0) BuildNextRow();
                 return;
@@ -1491,17 +1490,24 @@ namespace NativeAIO.Screens
 
             // Garder l'aperçu visible sans attendre la fin de la rafale. Ne préparer
             // que l'image en largeur de la sélection et de la prochaine carte.
-            if (opened.Land == null) previews.Enqueue(opened);
-            if (built.TryGetValue(r + dr, out RowView next))
+            QueuePreview(opened);
+            if ((dr != 0 || dc != 0) && built.TryGetValue(r + dr, out RowView next))
             {
                 int col = rows[r + dr].Col + dc;
                 if (col >= 0 && col < next.Cards.Count)
                 {
                     nextPreview = next.Cards[col];
-                    if (nextPreview.Land == null) previews.Enqueue(nextPreview);
+                    QueuePreview(nextPreview);
                 }
             }
             EnsureBuilder();
+        }
+
+        void QueuePreview(Card card)
+        {
+            // Si le téléchargement est en cours, OnLandFile s'occupe du décodage.
+            if (card.Land != null || card.LandFailed) return;
+            if (card.LandPath != null || !card.LandRequested) previews.Enqueue(card);
         }
 
         void SetFocus(int r, int c, bool lateral = false)
@@ -1665,6 +1671,8 @@ namespace NativeAIO.Screens
             int end = previous < 0 ? rv.Cards.Count : previous + 1;
             for (int k = c + 1; k < end; k++) rv.Cards[k].Root.PositionX = k * row.Slide + (OW - row.CW);
             openedAt = Now;
+            // Une image arrivée pendant la rafale est déjà comptée par LandDone.
+            if (card.LandReady) landWait.Add(0);
             openTexts = 0;
             if (!movingFast) PrepareCard(card);
         }
@@ -1698,9 +1706,7 @@ namespace NativeAIO.Screens
             }
             EnsureBuilder();
 
-            // Ce que l'on voit en ouvrant : image déjà là, ou attente (fond qui pulse).
-            if (card.LandReady) landWait.Add(0);
-            else if (!card.LandFailed) StartPulse(card.LandBack);
+            if (!card.LandReady && !card.LandFailed) StartPulse(card.LandBack);
             ImageCache.Pump();
         }
 
