@@ -953,16 +953,6 @@ namespace NativeAIO.Screens
             card.Ring.Hide();
             card.Root.Add(card.Ring);
             card.Ring.LowerToBottom();
-            // Pendant la bande-annonce, la carte est transparente et un contour plein cacherait
-            // la vidéo : contour en image, transparent au centre, dont le liseré remplit aussi les
-            // coins hors de l'arrondi et cache les coins carrés de la vidéo (tools/card_ring.py).
-            card.TrailerRing = new ImageView(Tizen.Applications.Application.Current.DirectoryInfo.Resource + "images/card_ring.png")
-            {
-                Position = new Position(-Theme.RingOut, -Theme.RingOut),
-                Size = new Size(OW + 2 * Theme.RingOut, OH + 2 * Theme.RingOut),
-            };
-            card.TrailerRing.Hide();
-            card.Root.Add(card.TrailerRing);
             card.LandBox = new View { Size = new Size(OW, OH) };
             card.LandBack = new View { Size = new Size(OW, OH), BackgroundColor = Theme.Placeholder }.Rounded(Theme.RadiusLarge);
             card.LandBox.Add(card.LandBack);
@@ -1290,7 +1280,19 @@ namespace NativeAIO.Screens
             bool on = card == opened && !side;
             bool video = on && trailerVisible && trailerCard == card;
             if (on && !video) card.Ring.Show(); else card.Ring.Hide();
-            if (video) card.TrailerRing.Show(); else card.TrailerRing.Hide();
+            if (video && card.TrailerRing == null)
+            {
+                // Pendant la bande-annonce, la carte est transparente et un contour plein cacherait
+                // la vidéo : contour en image, transparent au centre, dont le liseré remplit aussi les
+                // coins hors de l'arrondi et cache les coins carrés de la vidéo (tools/card_ring.py).
+                card.TrailerRing = new ImageView(Tizen.Applications.Application.Current.DirectoryInfo.Resource + "images/card_ring.png")
+                {
+                    Position = new Position(-Theme.RingOut, -Theme.RingOut),
+                    Size = new Size(OW + 2 * Theme.RingOut, OH + 2 * Theme.RingOut),
+                };
+                card.Root.Add(card.TrailerRing);
+            }
+            if (video) card.TrailerRing.Show(); else card.TrailerRing?.Hide();
         }
 
         // Les rangées qui sortent de la zone de ±3 sont cachées puis détruites, celles
@@ -1323,7 +1325,8 @@ namespace NativeAIO.Screens
         // Même en rafale, maintenir la fenêtre de rangées autour du focus. Sinon
         // construire la rangée sur la touche suivante peut bloquer le fil principal.
         bool HasWork => previews.Count > 0 || toDrop.Count > 0 || toBuild.Count > 0 ||
-            (!movingFast && (pendingTexts != null || toRequest.Count > 0 || toShow.Count > 0));
+            (!movingFast && (pendingTexts != null || toShow.Count > 0)) ||
+            ((!navigating || follow && !movingFast) && toRequest.Count > 0);
 
         void EnsureBuilder()
         {
@@ -1400,6 +1403,11 @@ namespace NativeAIO.Screens
                 DropRow();
                 return;
             }
+            if (navigating && !follow)
+            {
+                if (toBuild.Count > 0) BuildNextRow();
+                return;
+            }
             int best = BestRequest();
             bool focusedRow = best >= 0 && PosterPriority(toRequest[best]) < 100;
             if (toBuild.Count > 0 && !focusedRow)
@@ -1443,7 +1451,7 @@ namespace NativeAIO.Screens
 
         // Pendant une rafale, traiter toutes les touches mais laisser les préparations
         // (affiches, logo et textes) à la dernière carte. Une seule reprise.
-        long lastMove = -RepeatMs;
+        bool navigating;
         Timer settle;
         bool movingFast;
 
@@ -1453,34 +1461,33 @@ namespace NativeAIO.Screens
 
         void MoveFocus(int r, int c)
         {
-            long now = guardClock.ElapsedMilliseconds;
-            if (movingFast || now - lastMove < RepeatMs)
+            // Une première touche prépare la carte normalement, mais les autres
+            // téléchargements attendent de savoir si la touche est maintenue.
+            movingFast = navigating;
+            navigating = true;
+            if (settle == null)
             {
-                movingFast = true;
-                if (settle == null)
+                settle = new Timer(RepeatMs);
+                settle.Tick += (s, e) =>
                 {
-                    settle = new Timer(RepeatMs);
-                    settle.Tick += (s, e) =>
+                    bool repeated = movingFast;
+                    movingFast = navigating = false;
+                    previews.Clear();
+                    nextPreview = null;
+                    if (!Closed)
                     {
-                        movingFast = false;
-                        previews.Clear();
-                        nextPreview = null;
-                        if (!Closed)
-                        {
-                            if (opened != null) Guard("CardRest", () => PrepareCard(opened));
-                            EnsureBuilder();
-                        }
-                        return false;
-                    };
-                }
-                settle.Stop();
-                settle.Start();
+                        if (repeated && opened != null) Guard("CardRest", () => PrepareCard(opened));
+                        EnsureBuilder();
+                    }
+                    return false;
+                };
             }
-            lastMove = now;
+            settle.Stop();
+            settle.Start();
             int dr = r - focusRow;
             int dc = dr == 0 ? c - rows[r].Col : 0;
             SetFocus(r, c, !onHero && dr == 0);
-            if (!movingFast || opened == null) return;
+            if (opened == null) return;
 
             // Garder l'aperçu visible sans attendre la fin de la rafale. Ne préparer
             // que l'image en largeur de la sélection et de la prochaine carte.
@@ -1578,7 +1585,7 @@ namespace NativeAIO.Screens
             {
                 Row row = rows[openedRow];
                 opened.Ring.Hide();
-                opened.TrailerRing.Hide();
+                opened.TrailerRing?.Hide();
                 opened.LandBox.Hide();
                 opened.Closed?.Show();
                 opened.Frame.Position = new Position(0, FrameY(row));
@@ -2209,7 +2216,7 @@ namespace NativeAIO.Screens
             refreshing = false;
             settle?.Stop();
             movingFast = false;
-            lastMove = -RepeatMs;
+            navigating = false;
             horizontal?.Stop();
             CloseCard();
             builder?.Stop();
