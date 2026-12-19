@@ -48,7 +48,7 @@ namespace NativeAIO.Screens
         const float MetaSize = 22, OverviewSize = 20;
         // Titres de rangées 50 % plus grands que la charte (22 et 15 pt), demande de l'auteur.
         const float RowTitleSize = 33, RowSubSize = 23;
-        const int VerticalMs = 200, HorizontalMs = 160, RepeatMs = 180;
+        const int VerticalMs = 150, HorizontalMs = 110, PreviewMs = 130, RepeatMs = 180;
         // Bannière à la une (module 14b) : quand elle a le focus, la première rangée descend juste
         // sous elle, son titre rapproché de ses cartes fermées (sinon séparés par la place de la
         // carte ouverte) ; dans les rangées, la bannière sort par le haut.
@@ -97,7 +97,7 @@ namespace NativeAIO.Screens
             public List<string> LandCandidates; // images en largeur possibles, essayées dans l'ordre
             public int LandTry;
             public double Pct; // avancement, 100 si vu
-            public bool Near; // carte à ±2 du focus, image en largeur et logo confiés à la TV
+            public bool Near; // voisine dont l’image en largeur et le logo sont confiés à la TV
             public bool LandRequested; // l'aperçu peut être demandé avant les autres images
             public bool LandReady, LandFailed, ClosedReady, LogoReady, LogoFailed;
             public bool TitleInImage; // vignette « Thumb » : le titre est déjà dessiné dans l'image
@@ -313,6 +313,7 @@ namespace NativeAIO.Screens
             gen++;
             foreach (RowView rv in built.Values) foreach (Card c in rv.Cards) c.Dead = true;
             builder?.Stop();
+            previewDelay?.Stop();
             settle?.Stop();
             horizontal?.Stop();
             detailsTimer?.Stop();
@@ -856,7 +857,7 @@ namespace NativeAIO.Screens
         void FillTrack(Row row, RowView rv, int col)
         {
             int visible = (1920 - Left + row.Slide - 1) / row.Slide;
-            int end = Math.Min(row.Items.Count, col + visible + Near);
+            int end = Math.Min(row.Items.Count, col + visible + (movingFast ? 0 : Near));
             for (int i = rv.Cards.Count; i < end; i++) AddCard(row, rv, i);
         }
 
@@ -946,8 +947,8 @@ namespace NativeAIO.Screens
         void EnsureOpenParts(Card card)
         {
             if (card.LandBox != null) return;
-            // Contour de la charte (comme Favoris) : plein, posé sous la carte arrondie.
-            card.Ring = Theme.FocusRing(OW, OH, Theme.RadiusLarge);
+            // Le contour creux évite deux aplats de la taille de l'aperçu.
+            card.Ring = Theme.HollowRing(OW, OH, Theme.RadiusLarge);
             card.Ring.Position = new Position(-Theme.RingOut, -Theme.RingOut);
             card.Ring.Hide();
             card.Root.Add(card.Ring);
@@ -1271,8 +1272,8 @@ namespace NativeAIO.Screens
 
         static int Radius(Row row) => row.Wide ? Theme.RadiusLarge : Theme.RadiusSmall;
 
-        // Contour de la carte ouverte : plein, ou en image transparente au centre pendant que sa
-        // vidéo se voit ; aucun quand la barre latérale a le focus.
+        // Le contour de la vidéo masque aussi ses coins carrés. Pas de contour
+        // quand la barre latérale a le focus.
         void ShowRing(Card card)
         {
             if (card.Ring == null) return;
@@ -1281,9 +1282,6 @@ namespace NativeAIO.Screens
             if (on && !video) card.Ring.Show(); else card.Ring.Hide();
             if (video && card.TrailerRing == null)
             {
-                // Pendant la bande-annonce, la carte est transparente et un contour plein cacherait
-                // la vidéo : contour en image, transparent au centre, dont le liseré remplit aussi les
-                // coins hors de l'arrondi et cache les coins carrés de la vidéo (tools/card_ring.py).
                 card.TrailerRing = new ImageView(Tizen.Applications.Application.Current.DirectoryInfo.Resource + "images/card_ring.png")
                 {
                     Position = new Position(-Theme.RingOut, -Theme.RingOut),
@@ -1451,7 +1449,7 @@ namespace NativeAIO.Screens
         // Pendant une rafale, traiter toutes les touches mais laisser les préparations
         // (affiches, logo et textes) à la dernière carte. Une seule reprise.
         bool navigating;
-        Timer settle;
+        Timer settle, previewDelay;
         bool movingFast;
 
         // Une carte de marge à droite suffit pendant le glissement.
@@ -1488,12 +1486,33 @@ namespace NativeAIO.Screens
             SetFocus(r, c, !onHero && dr == 0);
             if (opened == null) return;
 
-            // Garder l'aperçu visible sans attendre la fin de la rafale. Ne préparer
-            // que l'image en largeur de la sélection et de la prochaine carte.
-            QueuePreview(opened);
-            if ((dr != 0 || dc != 0) && built.TryGetValue(r + dr, out RowView next))
+            // Sur la même rangée, utiliser les aperçus prêts. Décoder à chaque
+            // touche ralentit le défilement. À la première pause, donner la priorité
+            // à l'image choisie avant la reprise des autres demandes.
+            if (dc != 0 && movingFast)
             {
-                int col = rows[r + dr].Col + dc;
+                if (opened.Land != null || opened.LandFailed) return;
+                if (previewDelay == null)
+                {
+                    previewDelay = new Timer(PreviewMs);
+                    previewDelay.Tick += (s, e) =>
+                    {
+                        if (!Closed && opened != null)
+                        {
+                            QueuePreview(opened);
+                            EnsureBuilder();
+                        }
+                        return false;
+                    };
+                }
+                previewDelay.Start();
+                return;
+            }
+            // En changeant de rangée, préparer la carte et une rangée d'avance.
+            QueuePreview(opened);
+            if (dr != 0 && built.TryGetValue(r + dr, out RowView next))
+            {
+                int col = rows[r + dr].Col;
                 if (col >= 0 && col < next.Cards.Count)
                 {
                     nextPreview = next.Cards[col];
@@ -1527,17 +1546,28 @@ namespace NativeAIO.Screens
             if (!lateral) Sync();
             long t2 = guardClock.ElapsedMilliseconds;
             RowView rv = built[r];
-            var ease = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut);
+            var ease = lateral && movingFast ? null : new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut);
             // Une touche latérale ne relance pas le défilement vertical. En rafale,
             // garder les positions synchronisées dans la même mise à jour NUI.
             if (!lateral)
             {
                 vertical?.Stop();
-                vertical = new Animation(movingFast ? 1 : VerticalMs);
-                vertical.AnimateTo(rowsView, "PositionY", (float)(-r * RowH + (follow ? FollowTop : 0)), ease);
-                if (hero != null && !follow) vertical.AnimateTo(hero.Root, "PositionY", (float)(-Hero.Height - 24), ease);
-                if (built.TryGetValue(0, out RowView first)) PlaceTitle(first, 0, vertical, ease);
-                vertical.Play();
+                float top = -r * RowH + (follow ? FollowTop : 0);
+                // La rangée 0 doit aussi remettre en place le titre sous la bannière.
+                if (movingFast && r > 0)
+                {
+                    vertical = null;
+                    rowsView.PositionY = top;
+                    if (hero != null && !follow) hero.Root.PositionY = -Hero.Height - 24;
+                }
+                else
+                {
+                    vertical = new Animation(movingFast ? 1 : VerticalMs);
+                    vertical.AnimateTo(rowsView, "PositionY", top, ease);
+                    if (hero != null && !follow) vertical.AnimateTo(hero.Root, "PositionY", (float)(-Hero.Height - 24), ease);
+                    if (built.TryGetValue(0, out RowView first)) PlaceTitle(first, 0, vertical, ease);
+                    vertical.Play();
+                }
                 Pump();
             }
             long t3 = guardClock.ElapsedMilliseconds;
@@ -1581,6 +1611,7 @@ namespace NativeAIO.Screens
             fade?.Stop();
             StopPulse();
             pendingTexts = null;
+            previewDelay?.Stop();
             previews.Clear();
             nextPreview = null;
             cardTitle.Hide();
@@ -1693,7 +1724,9 @@ namespace NativeAIO.Screens
 
             // Cartes voisines : leur image en largeur et leur logo, déjà téléchargés ou en
             // cours, sont confiés à la TV pour être prêts à l'ouverture.
-            for (int k = Math.Max(0, c - Near); k <= Math.Min(rv.Cards.Count - 1, c + Near); k++)
+            // À l'arrêt, profiter de la pause pour préparer deux voisines de plus.
+            int ahead = navigating ? Near : Near + 2;
+            for (int k = Math.Max(0, c - ahead); k <= Math.Min(rv.Cards.Count - 1, c + ahead); k++)
             {
                 Card near = rv.Cards[k];
                 // Arrière-plan d'après l'image des voisines immédiates : prêt quand on y passe.
@@ -1733,10 +1766,11 @@ namespace NativeAIO.Screens
 
         void LandDone(Card card, bool ok)
         {
-            if (card.LandReady || card.LandFailed) return;
+            if (card.Dead || card.LandReady || card.LandFailed) return;
             if (ok)
             {
                 card.LandReady = true;
+                card.LandBack.Hide();
                 landShow.Add(Now - card.LandAt);
             }
             else card.LandFailed = true;
@@ -2063,7 +2097,7 @@ namespace NativeAIO.Screens
                 if (card.Logo != null) card.Logo.Opacity = 1;
                 card.Frame.BackgroundColor = Theme.Placeholder;
                 ShowRing(card);
-                card.LandBack?.Show();
+                if (!card.LandReady) card.LandBack?.Show();
             }
             foreach (View h in hole) h.Hide();
             ArtLayer.Hole(null);
