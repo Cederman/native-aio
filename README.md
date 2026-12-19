@@ -1,3 +1,7 @@
+> **Cederman's combined Tizen branch** · [What's included and how to contribute](AGENTS.md)
+>
+> This branch brings together the version filters, denser Home layout, navigation improvements and optional sidebar labels. To try the labels, turn on **Settings → Interface → Navigation → Expand sidebar**. Upstream releases linked below can differ from this branch.
+
 <p align="center">
   <img src="screenshots/start.jpg" alt="Native AIO start screen" width="100%">
 </p>
