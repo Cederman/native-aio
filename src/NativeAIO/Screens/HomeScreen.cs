@@ -1380,6 +1380,9 @@ namespace NativeAIO.Screens
             }
             Guard("Images", () =>
             {
+                // Une image en cache peut appeler la TV immédiatement. Rendre la
+                // main après 4 ms de travail, même si le lot n'est pas terminé.
+                long start = guardClock.ElapsedMilliseconds;
                 for (int n = 0; n < RequestsPerTick; n++)
                 {
                     int i = BestRequest();
@@ -1387,6 +1390,7 @@ namespace NativeAIO.Screens
                     Card c = toRequest[i];
                     toRequest.RemoveAt(i);
                     RequestImages(c);
+                    if (guardClock.ElapsedMilliseconds - start >= 4) break;
                 }
             });
         }
