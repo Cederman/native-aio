@@ -721,13 +721,12 @@ namespace NativeAIO.Screens
             inflight--;
             Guard("Fetch", () =>
             {
-                int from = row.Items.Count;
                 if (page?.Items != null) row.Items.AddRange(page.Items);
                 row.Total = page?.Items == null || page.Items.Length == 0 ? row.Items.Count : Math.Max(page.TotalRecordCount, row.Items.Count);
                 row.Fetched = true;
                 if (built.TryGetValue(index, out RowView rv))
                 {
-                    for (int i = from; i < row.Items.Count; i++) AddCard(row, rv, i);
+                    FillTrack(row, rv, row.Col);
                     ShowRowMessage(index);
                     if (index == focusRow && opened == null && lit == null && !onHero && rv.Cards.Count > 0) SetFocus(index, Math.Min(row.Col, rv.Cards.Count - 1));
                 }
@@ -844,11 +843,20 @@ namespace NativeAIO.Screens
             if (onHero && r == 0) rv.Title.PositionY = TitleY + Lift(row);
             SetRowTitle(rv, row);
             rv.Root.Add(rv.Track);
-            for (int i = 0; i < row.Items.Count; i++) AddCard(row, rv, i);
+            FillTrack(row, rv, row.Col);
             rowsView.Add(rv.Root);
             built[r] = rv;
             ShowRowMessage(r);
             return rv;
+        }
+
+        // Construire les cartes visibles et une petite avance, puis prolonger la
+        // piste en naviguant. Les réponses du serveur restent entières dans Items.
+        void FillTrack(Row row, RowView rv, int col)
+        {
+            int visible = (1920 - Left + row.Slide - 1) / row.Slide;
+            int end = Math.Min(row.Items.Count, col + visible + Near);
+            for (int i = rv.Cards.Count; i < end; i++) AddCard(row, rv, i);
         }
 
         void AddCard(Row row, RowView rv, int i)
@@ -1460,6 +1468,7 @@ namespace NativeAIO.Screens
             // Bande-annonce de la bannière arrêtée par ce changement de carte : l'image reste
             // cachée jusqu'au titre suivant (sinon celle de la carte d'avant reparaissait).
             switching = follow;
+            if (lateral) FillTrack(row, built[r], c);
             int previous = lateral && openedRow == r ? openedCol : -1;
             CloseCard(previous >= 0 ? c : -1);
             switching = false;
