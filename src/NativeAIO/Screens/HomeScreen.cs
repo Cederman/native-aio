@@ -1241,7 +1241,12 @@ namespace NativeAIO.Screens
             card.Logo.ResourceReady += (s, e) => Guard("Logo", () =>
             {
                 if (card.LogoReady || card.LogoFailed) return;
-                if (card.Logo.LoadingStatus == ImageView.LoadingStatusType.Ready) { card.LogoReady = true; logosShown++; }
+                if (card.Logo.LoadingStatus == ImageView.LoadingStatusType.Ready)
+                {
+                    card.LogoReady = true;
+                    logosShown++;
+                    if (card == opened) cardTitle.Hide();
+                }
                 else LogoFail(card, "logo " + System.IO.Path.GetExtension(card.LogoPath) + " ×");
             });
             card.LandBox.Add(card.Logo);
@@ -1721,6 +1726,16 @@ namespace NativeAIO.Screens
             card.Closed?.Hide(); // sinon l'affiche se voit sous l'image en largeur pas encore arrivée
             card.LandBox.Show();
             ShowRing(card);
+            // Une rafale peut dépasser les images prêtes. Garder la sélection
+            // lisible sans décoder chaque vignette ni disposer les détails.
+            // Le titre suit le fond gris qui disparaît à l'arrivée de l'image.
+            if (sliding && movingFast && !row.Live && !card.LandReady && !card.LogoReady)
+            {
+                cardTitle.Unparent();
+                card.LandBack.Add(cardTitle);
+                cardTitle.Text = Library.Title(card.Item);
+                cardTitle.Show();
+            }
             int end = previous < 0 ? rv.Cards.Count : previous + 1;
             for (int k = c + 1; k < end; k++) rv.Cards[k].Root.PositionX = k * row.Slide + (OW - row.CW);
             openedAt = Now;
