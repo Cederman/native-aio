@@ -868,7 +868,9 @@ namespace NativeAIO.Screens
                 Position = new Position(0, FrameY(row)),
                 Size = new Size(cw, ch),
                 BackgroundColor = Theme.Placeholder,
-                ClippingMode = ClippingModeType.ClipChildren,
+                // Les images ont déjà leurs coins arrondis. Le cadre suit les axes
+                // de l'écran, même lors du grossissement dans la bannière fixe.
+                ClippingMode = ClippingModeType.ClipToBoundingBox,
             }.Rounded(Radius(row));
             card.Pct = it.UserData?.Played == true ? 100 : Library.Progress(it);
             if (card.Pct > 0)
