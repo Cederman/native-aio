@@ -48,6 +48,7 @@ namespace NativeAIO.Screens
         const float MetaSize = 22, OverviewSize = 20;
         // Titres de rangées 50 % plus grands que la charte (22 et 15 pt), demande de l'auteur.
         const float RowTitleSize = 33, RowSubSize = 23;
+        const int RestNear = Near + 2;
         const int VerticalMs = 150, HorizontalMs = 110, PreviewMs = 130, RepeatMs = 180;
         // Bannière à la une (module 14b) : quand elle a le focus, la première rangée descend juste
         // sous elle, son titre rapproché de ses cartes fermées (sinon séparés par la place de la
@@ -852,12 +853,13 @@ namespace NativeAIO.Screens
             return rv;
         }
 
+        static int VisibleCards(Row row) => (1920 - Left + row.Slide - 1) / row.Slide;
+
         // Construire les cartes visibles et une petite avance, puis prolonger la
         // piste en naviguant. Les réponses du serveur restent entières dans Items.
         void FillTrack(Row row, RowView rv, int col)
         {
-            int visible = (1920 - Left + row.Slide - 1) / row.Slide;
-            int end = Math.Min(row.Items.Count, col + visible + (movingFast ? 0 : Near));
+            int end = Math.Min(row.Items.Count, col + VisibleCards(row) + (movingFast ? 0 : Near));
             for (int i = rv.Cards.Count; i < end; i++) AddCard(row, rv, i);
         }
 
@@ -1323,7 +1325,7 @@ namespace NativeAIO.Screens
         // construire la rangée sur la touche suivante peut bloquer le fil principal.
         bool DeferRequests => navigating && !follow;
         bool HasWork => previews.Count > 0 || toDrop.Count > 0 || toBuild.Count > 0 ||
-            (!movingFast && (pendingTexts != null || toShow.Count > 0 || (!DeferRequests && toRequest.Count > 0)));
+            (!movingFast && (pendingTexts != null || toShow.Count > 0 || (!DeferRequests && BestRequest() >= 0)));
 
         void EnsureBuilder()
         {
@@ -1438,6 +1440,11 @@ namespace NativeAIO.Screens
             {
                 Card c = toRequest[i];
                 if (c.Dead) { toRequest.RemoveAt(i); if (best > i) best--; continue; }
+                // Après un long déplacement, ne pas décoder d'un coup toutes les
+                // cartes dépassées. Elles restent en attente pour le trajet retour.
+                Row row = rows[c.Row];
+                int offset = c.Col - row.Col;
+                if (offset < -RestNear || offset >= VisibleCards(row) + Near) continue;
                 int p = PosterPriority(c);
                 if (p <= bestPrio) { bestPrio = p; best = i; }
             }
@@ -1725,7 +1732,7 @@ namespace NativeAIO.Screens
             // Cartes voisines : leur image en largeur et leur logo, déjà téléchargés ou en
             // cours, sont confiés à la TV pour être prêts à l'ouverture.
             // À l'arrêt, profiter de la pause pour préparer deux voisines de plus.
-            int ahead = navigating ? Near : Near + 2;
+            int ahead = navigating ? Near : RestNear;
             for (int k = Math.Max(0, c - ahead); k <= Math.Min(rv.Cards.Count - 1, c + ahead); k++)
             {
                 Card near = rv.Cards[k];
