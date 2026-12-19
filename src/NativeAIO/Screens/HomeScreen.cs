@@ -882,6 +882,7 @@ namespace NativeAIO.Screens
             card.Root.Add(card.Frame);
             rv.Track.Add(card.Root);
             rv.Cards.Add(card);
+            if (!OnTrack(row, i, row.Col)) card.Root.Opacity = 0;
             // Carte ajoutée après une carte ouverte : décalée comme les autres.
             if (opened != null && card.Row == openedRow && i > openedCol) card.Root.PositionX = i * row.Slide + (OW - cw);
 
@@ -1413,6 +1414,10 @@ namespace NativeAIO.Screens
         Timer settle;
         bool movingFast;
 
+        // Une carte de marge à droite suffit pendant le glissement.
+        static bool OnTrack(Row row, int i, int col) =>
+            i >= col && Left + (i - col - 1) * row.Slide < 1920;
+
         void MoveFocus(int r, int c)
         {
             long now = guardClock.ElapsedMilliseconds;
@@ -1425,7 +1430,11 @@ namespace NativeAIO.Screens
                     settle.Tick += (s, e) =>
                     {
                         movingFast = false;
-                        if (!Closed) EnsureBuilder();
+                        if (!Closed)
+                        {
+                            if (opened != null) Guard("CardRest", () => PrepareCard(opened));
+                            EnsureBuilder();
+                        }
                         return false;
                     };
                 }
@@ -1445,7 +1454,8 @@ namespace NativeAIO.Screens
             // Bande-annonce de la bannière arrêtée par ce changement de carte : l'image reste
             // cachée jusqu'au titre suivant (sinon celle de la carte d'avant reparaissait).
             switching = follow;
-            CloseCard();
+            int previous = lateral && openedRow == r ? openedCol : -1;
+            CloseCard(previous >= 0 ? c : -1);
             switching = false;
             long t1 = guardClock.ElapsedMilliseconds;
             if (!lateral) Sync();
@@ -1468,8 +1478,9 @@ namespace NativeAIO.Screens
             if (lit != null && lit.Row != r) Unlight();
             if (rv.Cards.Count == 0) { hero?.Reveal(); return; }
             c = Math.Max(0, Math.Min(c, rv.Cards.Count - 1));
+            int from = row.Col;
             row.Col = c;
-            if (follow) Light(rv, c); else OpenCard(r, c);
+            if (follow) Light(rv, c); else OpenCard(r, c, previous);
             long t4 = guardClock.ElapsedMilliseconds;
             if (t4 - t0 >= 30)
                 Probe.Log("keyparts", $"fermer {t1 - t0}, rangées {t2 - t1}, pump {t3 - t2}, ouvrir {t4 - t3} (textes {openTexts}, reste {t4 - t3 - openTexts})");
@@ -1483,7 +1494,11 @@ namespace NativeAIO.Screens
             // voisines sont animées (depuis leur opacité affichée), les autres posées directement.
             for (int k = 0; k < rv.Cards.Count; k++)
             {
-                float want = k < c ? 0f : 1f;
+                // Éviter les écritures NUI sur les cartes dont la visibilité n'a pas changé.
+                bool visible = OnTrack(row, k, c);
+                if (lateral && Math.Abs(k - c) > 1 && Math.Abs(k - from) > 1 &&
+                    visible == OnTrack(row, k, from)) continue;
+                float want = visible ? 1f : 0f;
                 if (horizontal != null && Math.Abs(k - c) <= 1) horizontal.AnimateTo(rv.Cards[k].Root, "Opacity", want, ease);
                 else rv.Cards[k].Root.Opacity = want;
             }
@@ -1493,7 +1508,7 @@ namespace NativeAIO.Screens
             if (row.View != null && !row.Fetching && row.Items.Count < row.Total && c >= row.Items.Count - MoreBefore) Fetch(r);
         }
 
-        void CloseCard()
+        void CloseCard(int next = -1)
         {
             StopTrailer();
             detailsTimer?.Stop();
@@ -1515,7 +1530,9 @@ namespace NativeAIO.Screens
                 opened.Frame.Size = new Size(row.CW, row.CH);
                 opened.Frame.Rounded(Radius(row));
                 PlaceProgress(opened, row.CW, row.CH, Radius(row));
-                for (int k = openedCol + 1; k < rv.Cards.Count; k++) rv.Cards[k].Root.PositionX = k * row.Slide;
+                // Sur la même rangée, les cartes au-delà des deux positions restent décalées.
+                int end = next < 0 ? rv.Cards.Count : next + 1;
+                for (int k = openedCol + 1; k < end; k++) rv.Cards[k].Root.PositionX = k * row.Slide;
             }
             opened = null;
             openedRow = -1;
@@ -1567,7 +1584,7 @@ namespace NativeAIO.Screens
             if (grows.Count > 8) grows.RemoveAt(0);
         }
 
-        void OpenCard(int r, int c)
+        void OpenCard(int r, int c, int previous)
         {
             Row row = rows[r];
             RowView rv = built[r];
@@ -1583,15 +1600,26 @@ namespace NativeAIO.Screens
             card.Closed?.Hide(); // sinon l'affiche se voit sous l'image en largeur pas encore arrivée
             card.LandBox.Show();
             ShowRing(card);
-            for (int k = c + 1; k < rv.Cards.Count; k++) rv.Cards[k].Root.PositionX = k * row.Slide + (OW - row.CW);
+            int end = previous < 0 ? rv.Cards.Count : previous + 1;
+            for (int k = c + 1; k < end; k++) rv.Cards[k].Root.PositionX = k * row.Slide + (OW - row.CW);
+            openedAt = Now;
+            openTexts = 0;
+            if (!movingFast) PrepareCard(card);
+        }
+
+        // En rafale, ne préparer le fond, les voisins et les minuteurs que pour
+        // la dernière carte. La touche OK reste active dès le déplacement.
+        void PrepareCard(Card card)
+        {
+            int r = card.Row, c = card.Col;
+            RowView rv = built[r];
 
             ArtLayer.Hover(card.Item); // arrière-plan d'après l'image
             pendingTexts = card;
-            openTexts = 0;
             detailsTimer = new Timer(300);
             detailsTimer.Tick += (s, e) => { Guard("DetailsStart", () => ShowDetails(card)); return false; };
             detailsTimer.Start();
-            if (!side) ScheduleTrailer(card); // chaîne : son aperçu (ScheduleLive)
+            if (!side && Nav?.Top == this) ScheduleTrailer(card); // chaîne : son aperçu (ScheduleLive)
 
             // Cartes voisines : leur image en largeur et leur logo, déjà téléchargés ou en
             // cours, sont confiés à la TV pour être prêts à l'ouverture.
@@ -1609,7 +1637,6 @@ namespace NativeAIO.Screens
             EnsureBuilder();
 
             // Ce que l'on voit en ouvrant : image déjà là, ou attente (fond qui pulse).
-            openedAt = Now;
             if (card.LandReady) landWait.Add(0);
             else if (!card.LandFailed) StartPulse(card.LandBack);
             ImageCache.Pump();
