@@ -99,7 +99,7 @@ namespace NativeAIO.Screens
             public double Pct; // avancement, 100 si vu
             // Carte à ±2 du focus : son image en largeur et son logo sont confiés à la TV
             // (les autres sont seulement téléchargés sur le disque).
-            public bool Near;
+            public bool Near, LandRequested;
             public bool LandReady, LandFailed, ClosedReady, LogoReady, LogoFailed;
             public bool TitleInImage; // vignette « Thumb » : le titre est déjà dessiné dans l'image
             public bool Veiled; // carte fermée : copie floue de l'image de l'épisode (Ui/Spoilers.cs)
@@ -114,6 +114,8 @@ namespace NativeAIO.Screens
         readonly List<Card> toRequest = new List<Card>(); // cartes dont les images restent à demander
         readonly List<Card> toShow = new List<Card>(); // cartes voisines dont les images restent à confier à la TV
         long openTexts;
+        readonly Queue<Card> previews = new Queue<Card>();
+        Card nextPreview;
         Card pendingTexts; // carte ouverte dont les textes restent à poser
         const int RequestsPerTick = 4;
         readonly Dictionary<string, Item> details = new Dictionary<string, Item>();
@@ -1027,12 +1029,20 @@ namespace NativeAIO.Screens
             MakeBadge(card);
             if (card.ClosedUrl != null)
                 ImageCache.Request(card.ClosedUrl, () => PosterPriority(card), path => Guard("Poster", () => OnPosterFile(card, path)));
-            if (card.LandUrl != null)
-                ImageCache.Request(card.LandUrl, () => LandPriority(card), path => Guard("Land", () => OnLandFile(card, path)));
+            RequestLandscape(card);
             if (card.LogoUrl != null)
                 ImageCache.Request(card.LogoUrl, () => LandPriority(card), path => Guard("Logo", () => OnLogoFile(card, path)));
             if (card.HeroUrl != null)
                 ImageCache.Request(card.HeroUrl, () => HeroPriority(card), _ => { });
+        }
+
+        // La même image peut être demandée pendant le déplacement, puis par la
+        // file normale avec l'affiche et le logo. Une seule demande par carte.
+        void RequestLandscape(Card card)
+        {
+            if (card.LandRequested || card.LandUrl == null) return;
+            card.LandRequested = true;
+            ImageCache.Request(card.LandUrl, () => LandPriority(card), path => Guard("Land", () => OnLandFile(card, path)));
         }
 
         // Images de la bannière qui suit la carte : la rangée regardée (8 cartes de chaque côté) et
@@ -1144,7 +1154,7 @@ namespace NativeAIO.Screens
             card.LandPath = path;
             // « Reprendre » : la carte fermée montre la même image en largeur.
             if (rows[card.Row].Wide && card.Closed == null && card.LandTry > 0) OnPosterFile(card, path);
-            if (card.Near) ShowLand(card);
+            if (card.Near || card == opened || card == nextPreview) ShowLand(card);
         }
 
         void OnLogoFile(Card card, string path)
@@ -1312,7 +1322,7 @@ namespace NativeAIO.Screens
         // d'abord), construire les rangées qui entrent dans la zone.
         // Même en rafale, maintenir la fenêtre de rangées autour du focus. Sinon
         // construire la rangée sur la touche suivante peut bloquer le fil principal.
-        bool HasWork => toDrop.Count > 0 || toBuild.Count > 0 ||
+        bool HasWork => previews.Count > 0 || toDrop.Count > 0 || toBuild.Count > 0 ||
             (!movingFast && (pendingTexts != null || toRequest.Count > 0 || toShow.Count > 0));
 
         void EnsureBuilder()
@@ -1321,7 +1331,16 @@ namespace NativeAIO.Screens
             builder = new Timer(1);
             builder.Tick += (s, e) =>
             {
-                if (movingFast)
+                if (previews.Count > 0)
+                {
+                    Card card = previews.Dequeue();
+                    if (!card.Dead) Guard("Preview", () =>
+                    {
+                        if (card.LandPath != null) ShowLand(card);
+                        else RequestLandscape(card);
+                    });
+                }
+                else if (movingFast)
                 {
                     if (toBuild.Count > 0) BuildNextRow();
                     else if (toDrop.Count > 0) DropRow();
@@ -1444,6 +1463,8 @@ namespace NativeAIO.Screens
                     settle.Tick += (s, e) =>
                     {
                         movingFast = false;
+                        previews.Clear();
+                        nextPreview = null;
                         if (!Closed)
                         {
                             if (opened != null) Guard("CardRest", () => PrepareCard(opened));
@@ -1456,7 +1477,24 @@ namespace NativeAIO.Screens
                 settle.Start();
             }
             lastMove = now;
-            SetFocus(r, c, !onHero && r == focusRow);
+            int dr = r - focusRow;
+            int dc = dr == 0 ? c - rows[r].Col : 0;
+            SetFocus(r, c, !onHero && dr == 0);
+            if (!movingFast || opened == null) return;
+
+            // Garder l'aperçu visible sans attendre la fin de la rafale. Ne préparer
+            // que l'image en largeur de la sélection et de la prochaine carte.
+            if (opened.Land == null) previews.Enqueue(opened);
+            if (built.TryGetValue(r + dr, out RowView next))
+            {
+                int col = rows[r + dr].Col + dc;
+                if (col >= 0 && col < next.Cards.Count)
+                {
+                    nextPreview = next.Cards[col];
+                    if (nextPreview.Land == null) previews.Enqueue(nextPreview);
+                }
+            }
+            EnsureBuilder();
         }
 
         void SetFocus(int r, int c, bool lateral = false)
@@ -1530,6 +1568,8 @@ namespace NativeAIO.Screens
             fade?.Stop();
             StopPulse();
             pendingTexts = null;
+            previews.Clear();
+            nextPreview = null;
             cardTitle.Hide();
             meta.Hide();
             overview.Opacity = 0;
