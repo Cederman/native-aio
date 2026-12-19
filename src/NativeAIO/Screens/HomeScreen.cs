@@ -1458,6 +1458,7 @@ namespace NativeAIO.Screens
         bool navigating;
         Timer settle, previewDelay;
         bool movingFast;
+        bool sliding;
 
         // Une carte de marge à droite suffit pendant le glissement.
         static bool OnTrack(Row row, int i, int col) =>
@@ -1474,13 +1475,13 @@ namespace NativeAIO.Screens
                 settle = new Timer(RepeatMs);
                 settle.Tick += (s, e) =>
                 {
-                    bool repeated = movingFast;
-                    movingFast = navigating = false;
+                    bool prepare = movingFast || sliding;
+                    movingFast = navigating = sliding = false;
                     previews.Clear();
                     nextPreview = null;
                     if (!Closed)
                     {
-                        if (repeated && opened != null) Guard("CardRest", () => PrepareCard(opened));
+                        if (prepare && opened != null) Guard("CardRest", () => PrepareCard(opened));
                         EnsureBuilder();
                     }
                     return false;
@@ -1489,24 +1490,34 @@ namespace NativeAIO.Screens
             settle.Stop();
             settle.Start();
             int dr = r - focusRow;
-            int dc = dr == 0 ? c - rows[r].Col : 0;
-            SetFocus(r, c, !onHero && dr == 0);
+            sliding = !onHero && dr == 0;
+            SetFocus(r, c, sliding);
             if (opened == null) return;
 
             // Sur la même rangée, utiliser les aperçus prêts. Décoder à chaque
             // touche ralentit le défilement. À la première pause, donner la priorité
             // à l'image choisie avant la reprise des autres demandes.
-            if (dc != 0 && movingFast)
+            if (sliding)
             {
-                if (opened.Land != null || opened.LandFailed) return;
+                if (movingFast && (opened.Land != null || opened.LandFailed)) return;
+                if (!movingFast)
+                {
+                    QueuePreview(opened);
+                    EnsureBuilder();
+                }
                 if (previewDelay == null)
                 {
                     previewDelay = new Timer(PreviewMs);
                     previewDelay.Tick += (s, e) =>
                     {
-                        if (!Closed && opened != null)
+                        if (!Closed && opened != null && sliding)
                         {
-                            QueuePreview(opened);
+                            if (!movingFast)
+                            {
+                                sliding = false;
+                                Guard("CardRest", () => PrepareCard(opened));
+                            }
+                            else QueuePreview(opened);
                             EnsureBuilder();
                         }
                         return false;
@@ -1712,7 +1723,7 @@ namespace NativeAIO.Screens
             // Une image arrivée pendant la rafale est déjà comptée par LandDone.
             if (card.LandReady) landWait.Add(0);
             openTexts = 0;
-            if (!movingFast) PrepareCard(card);
+            if (!movingFast && !sliding) PrepareCard(card);
         }
 
         // En rafale, ne préparer le fond, les voisins et les minuteurs que pour
@@ -2262,8 +2273,7 @@ namespace NativeAIO.Screens
             gen++;
             refreshing = false;
             settle?.Stop();
-            movingFast = false;
-            navigating = false;
+            movingFast = navigating = sliding = false;
             horizontal?.Stop();
             CloseCard();
             builder?.Stop();
