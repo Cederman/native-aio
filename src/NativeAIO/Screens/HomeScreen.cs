@@ -48,7 +48,7 @@ namespace NativeAIO.Screens
         const float MetaSize = 22, OverviewSize = 20;
         // Titres de rangées 50 % plus grands que la charte (22 et 15 pt), demande de l'auteur.
         const float RowTitleSize = 33, RowSubSize = 23;
-        const int VerticalMs = 350, HorizontalMs = 250;
+        const int VerticalMs = 200, HorizontalMs = 160, RepeatMs = 180;
         // Bannière à la une (module 14b) : quand elle a le focus, la première rangée descend juste
         // sous elle, son titre rapproché de ses cartes fermées (sinon séparés par la place de la
         // carte ouverte) ; dans les rangées, la bannière sort par le haut.
@@ -312,6 +312,8 @@ namespace NativeAIO.Screens
             gen++;
             foreach (RowView rv in built.Values) foreach (Card c in rv.Cards) c.Dead = true;
             builder?.Stop();
+            settle?.Stop();
+            horizontal?.Stop();
             detailsTimer?.Stop();
             Measure.Note = null;
         }
@@ -1297,18 +1299,42 @@ namespace NativeAIO.Screens
         // Un minuteur fait, un petit morceau par tour de boucle : détruire les rangées
         // sorties, demander les images des cartes (celles de la rangée regardée
         // d'abord), construire les rangées qui entrent dans la zone.
+        // Même en rafale, maintenir la fenêtre de rangées autour du focus. Sinon
+        // construire la rangée sur la touche suivante peut bloquer le fil principal.
+        bool HasWork => toDrop.Count > 0 || toBuild.Count > 0 ||
+            (!movingFast && (pendingTexts != null || toRequest.Count > 0 || toShow.Count > 0));
+
         void EnsureBuilder()
         {
-            if (builder != null || (pendingTexts == null && toDrop.Count == 0 && toBuild.Count == 0 && toRequest.Count == 0 && toShow.Count == 0)) return;
+            if (builder != null || !HasWork) return;
             builder = new Timer(1);
             builder.Tick += (s, e) =>
             {
-                BuildStep();
-                if (pendingTexts != null || toDrop.Count > 0 || toBuild.Count > 0 || toRequest.Count > 0 || toShow.Count > 0) return true;
+                if (movingFast)
+                {
+                    if (toBuild.Count > 0) BuildNextRow();
+                    else if (toDrop.Count > 0) DropRow();
+                }
+                else BuildStep();
+                if (HasWork) return true;
                 builder = null;
                 return false;
             };
             builder.Start();
+        }
+
+        void BuildNextRow()
+        {
+            int r = toBuild.Dequeue();
+            if (!built.ContainsKey(r) && Math.Abs(r - focusRow) <= BuildAround)
+                Guard("BuildRow", () => BuildRow(r));
+        }
+
+        void DropRow()
+        {
+            View v = toDrop.Dequeue();
+            v.Unparent();
+            v.Dispose();
         }
 
         void BuildStep()
@@ -1341,17 +1367,14 @@ namespace NativeAIO.Screens
             }
             if (toDrop.Count > 0)
             {
-                View v = toDrop.Dequeue();
-                v.Unparent();
-                v.Dispose();
+                DropRow();
                 return;
             }
             int best = BestRequest();
             bool focusedRow = best >= 0 && PosterPriority(toRequest[best]) < 100;
             if (toBuild.Count > 0 && !focusedRow)
             {
-                int r = toBuild.Dequeue();
-                if (!built.ContainsKey(r) && Math.Abs(r - focusRow) <= BuildAround) Guard("BuildRow", () => BuildRow(r));
+                BuildNextRow();
                 return;
             }
             Guard("Images", () =>
@@ -1384,12 +1407,40 @@ namespace NativeAIO.Screens
 
         // ---- Focus et carte ouverte ----
 
-        void SetFocus(int r, int c)
+        // Pendant une rafale, traiter toutes les touches mais laisser les préparations
+        // (affiches, logo et textes) à la dernière carte. Une seule reprise.
+        long lastMove = -RepeatMs;
+        Timer settle;
+        bool movingFast;
+
+        void MoveFocus(int r, int c)
+        {
+            long now = guardClock.ElapsedMilliseconds;
+            if (movingFast || now - lastMove < RepeatMs)
+            {
+                movingFast = true;
+                if (settle == null)
+                {
+                    settle = new Timer(RepeatMs);
+                    settle.Tick += (s, e) =>
+                    {
+                        movingFast = false;
+                        if (!Closed) EnsureBuilder();
+                        return false;
+                    };
+                }
+                settle.Stop();
+                settle.Start();
+            }
+            lastMove = now;
+            SetFocus(r, c, !onHero && r == focusRow);
+        }
+
+        void SetFocus(int r, int c, bool lateral = false)
         {
             long t0 = guardClock.ElapsedMilliseconds;
             focusRow = r;
             Row row = rows[r];
-            bool leaving = onHero;
             if (onHero) { onHero = false; hero?.Focus(false); hero?.Run(false); }
             // Bande-annonce de la bannière arrêtée par ce changement de carte : l'image reste
             // cachée jusqu'au titre suivant (sinon celle de la carte d'avant reparaissait).
@@ -1397,17 +1448,22 @@ namespace NativeAIO.Screens
             CloseCard();
             switching = false;
             long t1 = guardClock.ElapsedMilliseconds;
-            Sync();
+            if (!lateral) Sync();
             long t2 = guardClock.ElapsedMilliseconds;
             RowView rv = built[r];
             var ease = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut);
-            vertical?.Stop();
-            vertical = new Animation(VerticalMs);
-            vertical.AnimateTo(rowsView, "PositionY", (float)(-r * RowH + (follow ? FollowTop : 0)), ease);
-            if (hero != null && !follow) vertical.AnimateTo(hero.Root, "PositionY", (float)(-Hero.Height - 24), ease);
-            if (leaving && built.TryGetValue(0, out RowView first)) PlaceTitle(first, 0, vertical, ease);
-            vertical.Play();
-            Pump();
+            // Une touche latérale ne relance pas le défilement vertical. En rafale,
+            // garder les positions synchronisées dans la même mise à jour NUI.
+            if (!lateral)
+            {
+                vertical?.Stop();
+                vertical = new Animation(movingFast ? 1 : VerticalMs);
+                vertical.AnimateTo(rowsView, "PositionY", (float)(-r * RowH + (follow ? FollowTop : 0)), ease);
+                if (hero != null && !follow) vertical.AnimateTo(hero.Root, "PositionY", (float)(-Hero.Height - 24), ease);
+                if (built.TryGetValue(0, out RowView first)) PlaceTitle(first, 0, vertical, ease);
+                vertical.Play();
+                Pump();
+            }
             long t3 = guardClock.ElapsedMilliseconds;
             if (lit != null && lit.Row != r) Unlight();
             if (rv.Cards.Count == 0) { hero?.Reveal(); return; }
@@ -1418,18 +1474,21 @@ namespace NativeAIO.Screens
             if (t4 - t0 >= 30)
                 Probe.Log("keyparts", $"fermer {t1 - t0}, rangées {t2 - t1}, pump {t3 - t2}, ouvrir {t4 - t3} (textes {openTexts}, reste {t4 - t3 - openTexts})");
             horizontal?.Stop();
-            horizontal = new Animation(HorizontalMs);
-            horizontal.AnimateTo(rv.Track, "PositionX", (float)(Left - c * row.Slide), ease);
+            float left = Left - c * row.Slide;
+            horizontal = lateral && !movingFast ? new Animation(HorizontalMs) : null;
+            if (horizontal != null) horizontal.AnimateTo(rv.Track, "PositionX", left, ease);
+            else rv.Track.PositionX = left;
             // Les cartes avant la carte ouverte disparaissent en fondu pendant le glissement :
             // sinon la précédente reste visible dans la marge, sous la barre latérale. Les
             // voisines sont animées (depuis leur opacité affichée), les autres posées directement.
             for (int k = 0; k < rv.Cards.Count; k++)
             {
                 float want = k < c ? 0f : 1f;
-                if (Math.Abs(k - c) <= 1) horizontal.AnimateTo(rv.Cards[k].Root, "Opacity", want, ease);
+                if (horizontal != null && Math.Abs(k - c) <= 1) horizontal.AnimateTo(rv.Cards[k].Root, "Opacity", want, ease);
                 else rv.Cards[k].Root.Opacity = want;
             }
-            horizontal.Play();
+            horizontal?.Play();
+            Probe.Log("focus", $"{r} {c}");
             // La suite du catalogue, quand on approche de la fin.
             if (row.View != null && !row.Fetching && row.Items.Count < row.Total && c >= row.Items.Count - MoreBefore) Fetch(r);
         }
@@ -2027,7 +2086,7 @@ namespace NativeAIO.Screens
                     case "Left": if (!hero.Left()) App.Current.ToSidebar(); return true;
                     case "Right": if (!hero.Right()) Ignored(); return true;
                     case "Up": Ignored(); return true;
-                    case "Down": SetFocus(0, rows[0].Col); return true;
+                    case "Down": MoveFocus(0, rows[0].Col); return true;
                     case "Return":
                     case "KP_Enter":
                         if (hero.Count > 0) hero.Activate(); else Ignored();
@@ -2037,14 +2096,14 @@ namespace NativeAIO.Screens
             }
             switch (key)
             {
-                case "Left": if (c > 0) SetFocus(r, c - 1); else App.Current.ToSidebar(); return true;
-                case "Right": if (c < count - 1) SetFocus(r, c + 1); else Ignored(); return true;
+                case "Left": if (c > 0) MoveFocus(r, c - 1); else App.Current.ToSidebar(); return true;
+                case "Right": if (c < count - 1) MoveFocus(r, c + 1); else Ignored(); return true;
                 case "Up":
-                    if (r > 0) SetFocus(r - 1, rows[r - 1].Col);
+                    if (r > 0) MoveFocus(r - 1, rows[r - 1].Col);
                     else if (hero != null && hero.Count > 0 && !follow) FocusHero();
                     else Ignored();
                     return true;
-                case "Down": if (r < rows.Count - 1) SetFocus(r + 1, rows[r + 1].Col); else Ignored(); return true;
+                case "Down": if (r < rows.Count - 1) MoveFocus(r + 1, rows[r + 1].Col); else Ignored(); return true;
                 case "Return":
                 case "KP_Enter":
                     // Catalogue en panne : OK le redemande. Sinon, appui court ou long sur la carte (Press).
@@ -2065,13 +2124,17 @@ namespace NativeAIO.Screens
         {
             gen++;
             refreshing = false;
+            settle?.Stop();
+            movingFast = false;
+            lastMove = -RepeatMs;
+            horizontal?.Stop();
             CloseCard();
             builder?.Stop();
             builder = null;
             toBuild.Clear();
             toRequest.Clear();
             toShow.Clear();
-            while (toDrop.Count > 0) { View d = toDrop.Dequeue(); d.Unparent(); d.Dispose(); }
+            while (toDrop.Count > 0) DropRow();
             foreach (RowView rv in built.Values)
             {
                 rv.SkeletonPulse?.Stop();
