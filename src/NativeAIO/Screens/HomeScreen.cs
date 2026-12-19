@@ -1564,7 +1564,11 @@ namespace NativeAIO.Screens
             if (!lateral) Sync();
             long t2 = guardClock.ElapsedMilliseconds;
             RowView rv = built[r];
-            var ease = lateral && movingFast ? null : new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut);
+            // Une carte ouverte change de largeur dès la première touche. Aligner la
+            // piste et son contour dans la même image, sans glissement à interrompre
+            // à la touche suivante. En mode Suivre, les cartes restent fermées.
+            bool glide = lateral && follow && !movingFast;
+            var ease = !lateral || glide ? new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut) : null;
             // Une touche latérale ne relance pas le défilement vertical. En rafale,
             // garder les positions synchronisées dans la même mise à jour NUI.
             if (!lateral)
@@ -1600,7 +1604,7 @@ namespace NativeAIO.Screens
                 Probe.Log("keyparts", $"fermer {t1 - t0}, rangées {t2 - t1}, pump {t3 - t2}, ouvrir {t4 - t3} (textes {openTexts}, reste {t4 - t3 - openTexts})");
             horizontal?.Stop();
             float left = Left - c * row.Slide;
-            horizontal = lateral && !movingFast ? new Animation(HorizontalMs) : null;
+            horizontal = glide ? new Animation(HorizontalMs) : null;
             if (horizontal != null) horizontal.AnimateTo(rv.Track, "PositionX", left, ease);
             else rv.Track.PositionX = left;
             // Les cartes avant la carte ouverte disparaissent en fondu pendant le glissement :
@@ -1610,8 +1614,8 @@ namespace NativeAIO.Screens
             {
                 // Éviter les écritures NUI sur les cartes dont la visibilité n'a pas changé.
                 bool visible = OnTrack(row, k, c);
-                if (lateral && Math.Abs(k - c) > 1 && Math.Abs(k - from) > 1 &&
-                    visible == OnTrack(row, k, from)) continue;
+                if (lateral && visible == OnTrack(row, k, from) &&
+                    (!follow || (Math.Abs(k - c) > 1 && Math.Abs(k - from) > 1))) continue;
                 float want = visible ? 1f : 0f;
                 if (horizontal != null && Math.Abs(k - c) <= 1) horizontal.AnimateTo(rv.Cards[k].Root, "Opacity", want, ease);
                 else rv.Cards[k].Root.Opacity = want;
