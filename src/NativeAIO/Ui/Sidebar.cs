@@ -5,7 +5,7 @@
 // - En haut, le profil (photo, sinon l'initiale) : OK ouvre « Qui regarde ? ».
 // - Puis les sections, Paramètres tout en bas. Icônes Boxicons de la version web.
 // - On y entre par Gauche depuis le bord gauche d'un écran ; Droite ou Retour en sort.
-// - Icônes seules par défaut. Option Interface : les noms apparaissent sur un dégradé
+// - Icônes seules par défaut (choix de l'auteur). Option Interface : les noms apparaissent sur un dégradé
 //   pendant le focus, comme dans TvRail du web.
 using System;
 using System.Collections.Generic;
@@ -170,6 +170,7 @@ namespace NativeAIO.Ui
             Layout();
             try { if (!await LiveTv.Check()) return; }
             catch (Exception) { return; }
+            if (Focused) Leave();
             Layout();
             Paint();
         }
@@ -192,7 +193,6 @@ namespace NativeAIO.Ui
                 if (e.Label != null) e.Label.PositionY = y;
                 y += Step;
             }
-            if (Focused && entries[focus].Hidden) focus = entries.FindIndex(e => e.Section == "home");
         }
 
         async void ShowUser()
