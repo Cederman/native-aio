@@ -295,6 +295,8 @@ namespace NativeAIO.Core
                 reference = Around(positionMs, MaxIndexedLines);
                 found = Enough(reference) ? Align.Run(reference, target, a, b) : null;
             }
+            else if (indexed && found?.Confident == true && found.Ratio == 1 && count >= WindowLines * 2)
+                found.Delay = ConfirmDelay(positionMs, found.Delay) ?? found.Delay;
             if (!Enough(reference)) return null;
             triedAt = received;
             Tries++;
@@ -321,6 +323,21 @@ namespace NativeAIO.Core
             return new SyncResult { Delay = found.Delay };
         }
 
+        // Une seule scène peut favoriser les sous-titres plus longs ou plus
+        // courts. Si les deux mesures concordent, les pondérer par leur nombre
+        // de répliques : celles du centre figurent dans les deux fenêtres.
+        int? ConfirmDelay(int positionMs, int near)
+        {
+            var sample = Around(positionMs, WindowLines * 2);
+            Alignment wider = Align.Run(sample, target, a, b);
+            if (wider?.Confident != true || wider.Ratio != 1 || Math.Abs(near - wider.Delay) > AgreeMs
+                || (applied.HasValue && Math.Abs(wider.Delay - applied.Value) < 2 * AgreeMs)) return null;
+            // Limiter la correction d'une mesure locale déjà sûre au seuil
+            // utilisé pour éviter les petits sauts pendant la lecture.
+            int shift = (int)Math.Round((wider.Delay - near) * (double)sample.Count / (WindowLines + sample.Count));
+            return near + Math.Max(-NudgeMs, Math.Min(NudgeMs, shift));
+        }
+
         // Un index complet n'envoie plus de répliques. Après un saut ou une
         // coupure, deux fenêtres locales doivent confirmer le nouveau décalage.
         public SyncResult FollowIndex(int positionMs)
@@ -330,11 +347,10 @@ namespace NativeAIO.Core
             if (sample[sample.Count - 1].End - sample[0].Start < MinSpanMs) return null;
             Alignment near = Align.Run(sample, target, a, b);
             if (near?.Confident != true || near.Ratio != 1 || Math.Abs(near.Delay - applied.Value) < 2 * AgreeMs) return null;
-            Alignment wider = Align.Run(Around(positionMs, WindowLines * 2), target, a, b);
-            if (wider?.Confident != true || wider.Ratio != 1 || Math.Abs(near.Delay - wider.Delay) > AgreeMs
-                || Math.Abs(wider.Delay - applied.Value) < 2 * AgreeMs) return null;
-            applied = near.Delay;
-            return new SyncResult { Delay = near.Delay };
+            int? delay = ConfirmDelay(positionMs, near.Delay);
+            if (delay == null) return null;
+            applied = delay;
+            return new SyncResult { Delay = delay };
         }
 
         List<Span> Around(int at, int window = WindowLines)

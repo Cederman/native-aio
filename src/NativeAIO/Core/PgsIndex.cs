@@ -177,26 +177,38 @@ namespace NativeAIO.Core
         }
 
         // Des remux du même montage peuvent indexer davantage d'images clés.
-        // Toutes les entrées de l'index le moins dense doivent coïncider, à
-        // l'arrondi du multiplexeur près. Un pas régulier ne distingue pas deux vidéos.
-        internal static bool SameTimeline(List<int> a, List<int> b)
+        // Ne tolérer de différences qu'aux extrémités, en dehors des sous-titres.
+        // Toute la plage utilisable doit coïncider à l'arrondi du multiplexeur
+        // près. Un pas régulier ne distingue pas deux vidéos.
+        internal static bool CommonTimeline(List<int> a, List<int> b, out int from, out int to)
         {
-            if (a.Count > b.Count) return SameTimeline(b, a);
+            if (a.Count > b.Count) return CommonTimeline(b, a, out from, out to);
+            from = 0;
+            to = int.MaxValue;
             if (a.Count < 120 || b.Count > 2 * a.Count || a[a.Count - 1] < SubtitleSync.MinSpanMs
                 || a[0] > 2000 || Math.Abs(a[0] - b[0]) > 2
                 || Math.Abs(a[a.Count - 1] - b[b.Count - 1]) > 2) return false;
-            int j = 0, changes = 0, gap = 0;
+            int end = a[a.Count - 1], edge = Math.Min(60000, end / 100);
+            int j = 0, first = 0, last = a.Count - 1;
             for (int i = 0; i < a.Count; i++)
             {
+                if (i > 0 && (a[i] <= a[i - 1] || a[i] - a[i - 1] > 15000)) return false;
                 while (j < b.Count && b[j] < a[i] - 2) j++;
-                if (j == b.Count || Math.Abs(b[j++] - a[i]) > 2) return false;
-                if (i == 0) continue;
-                int step = a[i] - a[i - 1];
-                if (step <= 0 || step > 15000) return false;
-                if (i > 1 && Math.Abs(step - gap) > 10) changes++;
-                gap = step;
+                if (j < b.Count && Math.Abs(b[j] - a[i]) <= 2) { j++; continue; }
+                if (a[i] <= edge) first = i + 1;
+                else if (a[i] >= end - edge) last = Math.Min(last, i - 1);
+                else return false;
             }
-            return changes >= 12;
+            if (last - first + 1 < 120 || a[last] - a[first] < SubtitleSync.MinSpanMs) return false;
+            int changes = 0;
+            for (int i = first + 2; i <= last; i++)
+                if (Math.Abs((a[i] - a[i - 1]) - (a[i - 1] - a[i - 2])) > 10) changes++;
+            if (changes < 12) return false;
+            // Garder cinq secondes de marge entre la première ou dernière
+            // image clé commune et toute réplique empruntée.
+            if (first > 0) from = a[first] + 5000;
+            if (last < a.Count - 1) to = a[last] - 5000;
+            return true;
         }
 
         public async Task TryBorrow(string url, byte[] header, List<Chapter> chapters, List<Chapter> markers, CancellationToken cancel)
@@ -209,13 +221,20 @@ namespace NativeAIO.Core
             if (marker < last / 2 || (long)marker > (long)last + 15000) return;
             var other = new PgsIndex();
             await other.Read(url, header, cancel, true);
-            if (cancel.IsCancellationRequested || other.Reference(null) == null || !SameTimeline(video, other.video)) return;
+            if (cancel.IsCancellationRequested || other.Reference(null) == null
+                || !CommonTimeline(video, other.video, out int from, out int to)) return;
             // La durée du conteneur inclut les autres pistes. Au-delà d'une
             // seconde d'écart, exiger deux fins proches de la même dernière image clé.
             double gap = Math.Abs(durationMs - other.durationMs);
             if (!(durationMs > 0 && other.durationMs > 0 && gap <= 3000)) return;
             if (gap > 1000 && (Math.Min(durationMs, other.durationMs) < last
                 || Math.Max(durationMs, other.durationMs) > last + 5000.0)) return;
+            if (from != 0 || to != int.MaxValue)
+            {
+                foreach (Track t in other.tracks.Values)
+                    if (t.Lines != null && t.Lines.Exists(l => l.Start < from || l.End > to)) t.Lines = null;
+                if (other.Reference(null) == null) return;
+            }
             tracks.Clear();
             foreach (var pair in other.tracks) tracks.Add(pair.Key, pair.Value);
             Borrowed = true;

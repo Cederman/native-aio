@@ -60,10 +60,16 @@ static class Check
         var frames = Enumerable.Range(0, 300).Select(i => i * 1000 + (i % 7 == 1 ? 250 : 0)).ToList();
         var denser = frames.Select(t => t + 1).Concat(new[] { 18801, 19003 }).Order().ToList();
         var regular = Enumerable.Range(0, 300).Select(i => i * 1000).ToList();
-        Expect(!PgsIndex.SameTimeline(regular, regular), "Fixed keyframe intervals provide no evidence");
-        byte[] Index(List<int> times, bool pictures) =>
+        Expect(!PgsIndex.CommonTimeline(regular, regular, out _, out _), "Fixed keyframe intervals provide no evidence");
+        var changed = new List<int>(frames);
+        changed[0] += 42;
+        Expect(!PgsIndex.CommonTimeline(frames, changed, out _, out _), "An endpoint must always match");
+        changed[0] = 0;
+        changed[4] += 42;
+        Expect(!PgsIndex.CommonTimeline(frames, changed, out _, out _), "Reject a difference beyond the edge allowance");
+        byte[] Index(List<int> times, List<Span> pictures = null) =>
             E(0x1C53BB6B, Bytes(times.Select(t => E(0xBB, N(0xB3, (ulong)t * 2), E(0xB7, N(0xF7, 1)))).ToArray()),
-              pictures ? Bytes(lines.SelectMany(l => new[] { l.Start, l.End })
+              pictures != null ? Bytes(pictures.SelectMany(l => new[] { l.Start, l.End })
                 .Select(t => E(0xBB, N(0xB3, (ulong)t * 2), E(0xB7, N(0xF7, Number)))).ToArray()) : []);
         async Task<PgsIndex> Load()
         {
@@ -76,12 +82,29 @@ static class Check
             return pgs;
         }
         Fake.Head = Head(lastChapter: 260000);
-        Fake.Index = Index(frames, false);
+        Fake.Index = Index(frames);
         Fake.OtherHead = Head(lastChapter: 260400, ms: 270650);
-        Fake.OtherIndex = Index(denser, true);
+        Fake.OtherIndex = Index(denser, lines);
         var recovered = await Load();
         Expect(recovered.Borrowed && Fake.Reads == 4 && recovered.Reference("swe").SequenceEqual(lines),
             "Video-only cues use the matching edition, preserving the original chapters");
+        var edges = new List<int>(denser);
+        edges[1] += 42;
+        edges[edges.Count - 2] += 42;
+        Expect(PgsIndex.CommonTimeline(edges, frames, out int from, out int to) && from == 7000 && to == 292000,
+            "Bound the shared interval around unmatched opening and closing keyframes");
+        Fake.OtherIndex = Index(edges, lines);
+        Expect(!(await Load()).Borrowed, "Reject opening differences when the reference starts too early");
+        var middle = lines.Select(l => new Span(l.Start + 8000, l.End + 8000)).ToList();
+        Fake.OtherIndex = Index(edges, middle);
+        Expect((await Load()).Reference("swe")?.SequenceEqual(middle) == true && Fake.Reads == 4,
+            "Only unmatched video edges outside all dialogue");
+        Fake.OtherIndex = Index(edges, middle.Append(new Span(293000, 294000)).ToList());
+        Expect(!(await Load()).Borrowed, "Reject a stray final caption inside the end guard");
+        edges[100] += 42;
+        Fake.OtherIndex = Index(edges, middle);
+        Expect(!(await Load()).Borrowed, "An interior mismatch still rejects an otherwise shared interval");
+        Fake.OtherIndex = Index(denser, lines);
         foreach (int offset in new[] { 87225, -2775, 0 })
         {
             var target = lines.Select(l => new Span(l.Start + offset, l.End + offset)).ToList();
@@ -106,13 +129,13 @@ static class Check
         Expect((await Load()).Reference(null) == null && Fake.Reads == 3, "Reject different chapters before reading more cues");
         Fake.OtherHead = Fake.Head;
         denser[130] += 42;
-        Fake.OtherIndex = Index(denser, true);
+        Fake.OtherIndex = Index(denser, lines);
         Expect((await Load()).Reference(null) == null, "Reject a changed video cue in the middle");
         Fake.OtherIndex = [0];
         Expect((await Load()).Reference(null) == null, "Malformed fallback leaves the original playable");
         Fake.OtherIndex = Fake.Index;
         Expect((await Load()).Reference(null) == null && Fake.Reads == 4, "No third index request");
-        Fake.Index = Index(frames, true);
+        Fake.Index = Index(frames, lines);
         Expect((await Load()).Reference(null) != null && Fake.Reads == 2, "Prefer the file's own subtitles without extra I/O");
         Fake.Head = Head(lastChapter: 260000, mixed: true);
         Expect((await Load()).Reference(null) == null && Fake.Reads == 1, "Never borrow when embedded text exists");
@@ -165,6 +188,20 @@ static class Check
             && following.FollowIndex((int)lines[1300].Start)?.Delay == -50000, "Follow successive timing changes in an indexed track");
         Expect(following.FollowIndex((int)lines[1350].Start) == null && following.FollowIndex(0)?.Delay == -48000,
             "Leave a stable delay alone and recover after seeking backwards");
+        var noisy = lines.Select((l,i) => {
+            int d = i < 100 ? 3150 : 2850;
+            return new Span(l.Start + d, l.End + d);
+        }).ToList();
+        int? local = new SubtitleSync(noisy, a, b, false).Add(lines, 0)?.Delay;
+        int? refined = new SubtitleSync(noisy, a, b, false).Add(lines, 0, true)?.Delay;
+        Expect(local == -3150 && refined > local && refined <= -2850,
+            "Indexed timing uses agreeing context without changing streaming text");
+        var cut = lines.Select((l,i) => {
+            int d = i < 100 ? 500 : 5500;
+            return new Span(l.Start + d, l.End + d);
+        }).ToList();
+        Expect(new SubtitleSync(cut, a, b, false).Add(lines, 0, true)?.Delay == -500,
+            "A different cut in the wider window cannot replace a confident local match");
         foreach (int offset in new[] { 2000, 0, -2000 })
         {
             var target = lines.Select(l => new Span(l.Start + offset, l.End + offset)).ToList();
