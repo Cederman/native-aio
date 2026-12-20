@@ -321,6 +321,22 @@ namespace NativeAIO.Core
             return new SyncResult { Delay = found.Delay };
         }
 
+        // Un index complet n'envoie plus de répliques. Après un saut ou une
+        // coupure, deux fenêtres locales doivent confirmer le nouveau décalage.
+        public SyncResult FollowIndex(int positionMs)
+        {
+            if (Done || applied == null || heard.Count <= WindowLines) return null;
+            var sample = Around(positionMs);
+            if (sample[sample.Count - 1].End - sample[0].Start < MinSpanMs) return null;
+            Alignment near = Align.Run(sample, target, a, b);
+            if (near?.Confident != true || near.Ratio != 1 || Math.Abs(near.Delay - applied.Value) < 2 * AgreeMs) return null;
+            Alignment wider = Align.Run(Around(positionMs, WindowLines * 2), target, a, b);
+            if (wider?.Confident != true || wider.Ratio != 1 || Math.Abs(near.Delay - wider.Delay) > AgreeMs
+                || Math.Abs(wider.Delay - applied.Value) < 2 * AgreeMs) return null;
+            applied = near.Delay;
+            return new SyncResult { Delay = near.Delay };
+        }
+
         List<Span> Around(int at, int window = WindowLines)
         {
             var lines = new List<Span>(heard.Values);

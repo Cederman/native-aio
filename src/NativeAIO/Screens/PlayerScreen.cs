@@ -962,6 +962,8 @@ namespace NativeAIO.Screens
             }
             bool wanted = playing;
             try { playing = player.State == PlayerState.Playing; } catch (Exception) { }
+            if (playing && pos >= 0 && sync != null && !syncFirst && refTrack < 0 && !syncBusy
+                && Math.Abs((long)pos - lastIndexCheck) >= 90000) Pump(true);
             // En pause sans appui : noté pour comprendre (vu une fois le 2026-11-08, cause inconnue).
             if (wanted && !playing && started)
             {
@@ -2470,14 +2472,17 @@ namespace NativeAIO.Screens
         }
 
         // Essai de recalage hors du fil d'interface, un à la fois (les courbes sont partagées).
-        void Pump()
+        int lastIndexCheck;
+
+        void Pump(bool follow = false)
         {
-            if (syncBusy || sync == null || syncPending.Count == 0) return;
+            if (syncBusy || sync == null || (!follow && syncPending.Count == 0)) return;
             List<Span> batch = syncPending;
             syncPending = new List<Span>();
             SubtitleSync s = sync;
             int pos = Now();
             bool indexed = refTrack < 0;
+            if (indexed) lastIndexCheck = pos;
             syncBusy = true;
             long t0 = clock.ElapsedMilliseconds;
             Task.Run(() =>
@@ -2485,7 +2490,7 @@ namespace NativeAIO.Screens
                 SyncResult r = null;
                 string error = null;
                 int tries = s.Tries;
-                try { r = s.Add(batch, pos, indexed); }
+                try { r = follow ? s.FollowIndex(pos) : s.Add(batch, pos, indexed); }
                 catch (Exception e) { error = e.GetType().Name + " " + e.Message; }
                 long spent = clock.ElapsedMilliseconds - t0;
                 ui.Post(_ =>
@@ -2501,7 +2506,7 @@ namespace NativeAIO.Screens
                         // attendre si le premier n’a pas donné de réponse sûre.
                         if (s == sync)
                         {
-                            if (indexed && (r == null || (retimed && r.Ratio != null)))
+                            if (indexed && !follow && (r == null || (retimed && r.Ratio != null)))
                                 r = new SyncResult { Unmatched = true };
                             TakeResult(r);
                         }
@@ -2856,21 +2861,20 @@ namespace NativeAIO.Screens
             List<Chapter> l = null;
             string err = null;
             var pictures = s.IsInfiniteStream || Prefs.SubtitleMode == "None" ? null : new PgsIndex();
-            string alternate = pictures != null && target.Type == "Episode"
-                ? PgsFallback.Candidate(Session.Base, s, versions) : null;
+            bool compare = pictures != null && (target.Type == "Episode" || target.Type == "Movie") && versions?.Count > 1;
             using (var cancel = new CancellationTokenSource(3000))
             {
-                try { l = await Task.Run(() => Chapters.Read(url, cancel.Token, pictures, alternate != null)); }
+                try { l = await Task.Run(() => Chapters.Read(url, cancel.Token, pictures, compare)); }
                 catch (Exception e) { err = cancel.IsCancellationRequested ? Lang.T("player.chapters_late") : e is System.Net.Http.HttpRequestException ? Pictures.Cut(e.Message, 80) : e.GetType().Name; }
             }
             if (Closed || s != source) return;
             chaptersMs = clock.ElapsedMilliseconds - t0;
             fileChapters = l;
             pgsIndex = pictures?.Reference(null) != null ? pictures : null;
-            if (alternate != null && pictures.MissingCues && l?.Count >= 4)
+            if (compare && pictures.MissingCues && l?.Count >= 4)
             {
-                pendingPictures = pictures;
-                alternatePath = alternate;
+                alternatePath = PgsFallback.Candidate(Session.Base, s, versions, pictures.PictureCount);
+                if (alternatePath != null) pendingPictures = pictures;
             }
             chaptersError = err;
             Probe.Log("ending", $"chapitres en {chaptersMs} ms : " + ChaptersText());

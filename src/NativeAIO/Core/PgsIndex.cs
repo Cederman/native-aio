@@ -14,9 +14,10 @@ namespace NativeAIO.Core
     sealed class PgsIndex
     {
         const uint Info = 0x1549A966, Scale = 0x2AD7B1, SegmentDuration = 0x4489, Tracks = 0x1654AE6B, Entry = 0xAE,
-            Number = 0xD7, Codec = 0x86, Language = 0x22B59C, Name = 0x536E, Forced = 0x55AA,
+            Number = 0xD7, Codec = 0x86, Language = 0x22B59C, Bcp47 = 0x22B59D, Name = 0x536E,
+            Forced = 0x55AA, HearingImpaired = 0x55AB,
             Cues = 0x1C53BB6B, Point = 0xBB, Time = 0xB3, Positions = 0xB7, TrackId = 0xF7, Duration = 0xB2;
-        const int MaxBytes = 2 * 1024 * 1024, MaxPoints = 8000, MaxTracks = 48;
+        const int MaxBytes = 4 * 1024 * 1024, MaxPoints = 8000, MaxTracks = 48;
 
         sealed class Track
         {
@@ -32,6 +33,7 @@ namespace NativeAIO.Core
         bool indexedPictures;
         public bool Borrowed { get; private set; }
         public bool MissingCues => ready && !indexedPictures && !Borrowed && video.Count >= 120;
+        public int PictureCount { get; private set; }
         readonly Dictionary<ulong, Track> tracks = new Dictionary<ulong, Track>();
         double scaleMs = 1;
         double durationMs;
@@ -77,15 +79,17 @@ namespace NativeAIO.Core
             foreach (Element entry in Fields(data, list))
             {
                 if (entry.Id != Entry) continue;
-                string codec = null, name = null, lang = null;
-                bool forced = false;
+                string codec = null, name = null, lang = "eng", tag = null;
+                bool forced = false, sdh = false;
                 ulong number = 0;
                 foreach (Element e in Fields(data, entry))
                 {
                     if (e.Id == Number) number = UInt(data, e);
                     if (e.Id == Forced) forced = UInt(data, e) != 0;
+                    if (e.Id == HearingImpaired) sdh = UInt(data, e) == 1;
                     if (e.Id == Codec) codec = Encoding.ASCII.GetString(data, e.Data, (int)e.Size);
                     if (e.Id == Language) lang = Encoding.ASCII.GetString(data, e.Data, (int)e.Size);
+                    if (e.Id == Bcp47) tag = Encoding.ASCII.GetString(data, e.Data, (int)e.Size);
                     if (e.Id == Name) name = Encoding.UTF8.GetString(data, e.Data, (int)e.Size);
                 }
                 if (codec != null && codec.StartsWith("V_", StringComparison.Ordinal))
@@ -93,12 +97,13 @@ namespace NativeAIO.Core
                 // Garder le recalage existant quand le fichier fournit du texte.
                 if (codec == null || !codec.StartsWith("S_", StringComparison.Ordinal)) continue;
                 if (codec != "S_HDMV/PGS") return false;
-                var kind = Subtitles.KindOf(name, forced, false);
+                PictureCount++;
+                var kind = Subtitles.KindOf(name, forced, sdh);
                 if (number == 0 || (kind != Subtitles.Kind.Normal && kind != Subtitles.Kind.Sdh)
                     || Regex.IsMatch(name ?? "", @"\bFRC\b", RegexOptions.IgnoreCase)) continue;
                 if (tracks.Count >= MaxTracks) return false;
                 if (tracks.ContainsKey(number)) return false;
-                tracks.Add(number, new Track { Lang = lang, Sdh = kind == Subtitles.Kind.Sdh });
+                tracks.Add(number, new Track { Lang = tag ?? lang, Sdh = kind == Subtitles.Kind.Sdh });
             }
             return tracks.Count > 0;
         }
@@ -204,9 +209,13 @@ namespace NativeAIO.Core
             if (marker < last / 2 || (long)marker > (long)last + 15000) return;
             var other = new PgsIndex();
             await other.Read(url, header, cancel, true);
-            if (cancel.IsCancellationRequested || other.Reference(null) == null
-                || !(durationMs > 0 && other.durationMs > 0 && Math.Abs(durationMs - other.durationMs) <= 1000)
-                || !SameTimeline(video, other.video)) return;
+            if (cancel.IsCancellationRequested || other.Reference(null) == null || !SameTimeline(video, other.video)) return;
+            // La durée du conteneur inclut les autres pistes. Au-delà d'une
+            // seconde d'écart, exiger deux fins proches de la même dernière image clé.
+            double gap = Math.Abs(durationMs - other.durationMs);
+            if (!(durationMs > 0 && other.durationMs > 0 && gap <= 3000)) return;
+            if (gap > 1000 && (Math.Min(durationMs, other.durationMs) < last
+                || Math.Max(durationMs, other.durationMs) > last + 5000.0)) return;
             tracks.Clear();
             foreach (var pair in other.tracks) tracks.Add(pair.Key, pair.Value);
             Borrowed = true;
@@ -258,7 +267,7 @@ namespace NativeAIO.Core
         }
 
         // Les index des remux dépassent souvent 64 Ko. Ne garder que le début du
-        // prochain CuePoint d'un tampon au suivant, sans allouer un tableau de 2 Mo.
+        // prochain CuePoint d'un tampon au suivant, sans charger l'index en entier.
         async Task<bool> ReadCues(Stream input, CancellationToken cancel)
         {
             byte[] buf = new byte[65536];

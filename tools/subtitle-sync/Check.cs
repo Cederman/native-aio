@@ -14,7 +14,7 @@ static class Check
     {
         byte[] body = Bytes(fields);
         int n = body.Length;
-        ulong mask = n < 127 ? 128UL : n < 16383 ? 16384UL : 2097152UL;
+        ulong mask = n < 127 ? 128UL : n < 16383 ? 16384UL : n < 2097151 ? 2097152UL : 268435456UL;
         return Bytes(UInt(id), UInt(mask + (ulong)n), body);
     }
     static byte[] N(uint id, ulong n) => E(id, UInt(n));
@@ -24,11 +24,11 @@ static class Check
     const ulong Number = 279, Offset = 42000000000;
     static byte[] Track(string title, string codec = "S_HDMV/PGS", ulong id = Number) =>
         E(0xAE, N(0xD7, id), N(0x83, 17), S(0x86, codec), S(0x536E, title), S(0x22B59C, "eng"));
-    static byte[] Head(string title = "Full", bool mixed = false, bool extra = false, int lastChapter = 0, double ms = 270000) =>
+    static byte[] Head(string title = "Full", bool mixed = false, bool extra = false, int lastChapter = 0, double ms = 270000, byte[] custom = null) =>
         Bytes(E(0x1A45DFA3), Convert.FromHexString("18538067FF"),
             E(0x114D9B74, E(0x4DBB, N(0x53AB, 0x1C53BB6B), N(0x53AC, Offset))),
             E(0x1549A966, N(0x2AD7B1, 500000), E(0x4489, Convert.FromHexString(BitConverter.DoubleToInt64Bits(ms * 2).ToString("X16")))),
-            E(0x1654AE6B, Track(title), E(0xAE, N(0xD7, 1), N(0x83, 1), S(0x86, "V_MPEGH/ISO/HEVC")),
+            E(0x1654AE6B, custom ?? Track(title), E(0xAE, N(0xD7, 1), N(0x83, 1), S(0x86, "V_MPEGH/ISO/HEVC")),
                 mixed ? Track("Text", "S_TEXT/UTF8", 5) : [],
                 extra ? Bytes(Track("B", id: 8), Track("C", id: 9), Track("D", id: 10)) : []),
             E(0x1043A770, E(0x45B9, E(0xB6, N(0x91, 1234000000), E(0x80, S(0x85, "Intro"))),
@@ -89,8 +89,15 @@ static class Check
             Expect(Math.Abs(sync.Add(recovered.Reference("swe"), 0).Delay.Value + offset) <= 10,
                 $"Recovered timings with a {offset} ms offset");
         }
-        Fake.OtherHead = Head(lastChapter: 260000, ms: 271001);
+        Fake.Head = Head(lastChapter: 260000, ms: 300000);
+        Fake.OtherHead = Head(lastChapter: 260000, ms: 302100);
+        Expect((await Load()).Borrowed, "Allow a small container tail after the same final video keyframe");
+        Fake.OtherHead = Head(lastChapter: 260000, ms: 303001);
         Expect(!(await Load()).Borrowed, "Reject a different duration despite identical chapter starts and video cues");
+        Fake.Head = Head(lastChapter: 260000, ms: 310000);
+        Fake.OtherHead = Head(lastChapter: 260000, ms: 312000);
+        Expect(!(await Load()).Borrowed, "Reject a duration gap far from the final video keyframe");
+        Fake.Head = Head(lastChapter: 260000);
         Fake.OtherHead = Head(lastChapter: 260000, ms: double.NaN);
         Expect(!(await Load()).Borrowed, "Reject non-finite Matroska duration");
         Fake.OtherHead = Head(lastChapter: 260000, mixed: true);
@@ -129,12 +136,35 @@ static class Check
         var actual = await Read(Head(), cues);
         Expect(cues.Length > 65536 && Fake.Reads == 2 && actual != null && actual.SequenceEqual(lines),
             "64-bit seek, scale, multiple tracks per cue, partial reads, chapters and timed clears");
+        var padding = Enumerable.Repeat(E(0xEC, new byte[32768]), 100).ToArray();
+        byte[] large = E(0x1C53BB6B, Bytes(padding), Bytes(entries.ToArray()));
+        Expect(large.Length > 2097152 && (await Read(Head(), large)).SequenceEqual(lines) && Fake.Reads == 2,
+            "Stream a feature-length index larger than two MiB in one request");
+        Expect(await Read(Head(), E(0x1C53BB6B, Bytes(padding), Bytes(padding))) == null, "Reject an index exceeding four MiB");
+        byte[] LanguageTrack(ulong id, params byte[][] tags) =>
+            E(0xAE, N(0xD7, id), N(0x83, 17), S(0x86, "S_HDMV/PGS"), Bytes(tags));
+        var languages = Bytes(LanguageTrack(Number), LanguageTrack(8, S(0x22B59D, "sv-SE"), S(0x22B59C, "eng")),
+            LanguageTrack(9, S(0x22B59C, "swe"), N(0x55AB, 1)));
+        var multi = E(0x1C53BB6B, new[] { Number, 8UL, 9UL }.SelectMany((id, i) =>
+            lines.Take(i == 1 ? 80 : 90).SelectMany(l => new[] { Point((int)l.Start + 20 * i, (int)(l.End - l.Start), id),
+                Point((int)l.End + 20 * i, 42, id) })).ToArray());
+        var selected = await Read(Head(custom: languages), multi);
+        Expect(selected?.Count == 80 && selected[0].Start == lines[0].Start + 20, "BCP 47 takes priority, prefer ordinary dialogue over SDH");
         var raw = lines.SelectMany(l => new[] { ((int)l.Start, -1), ((int)l.End, -1) }).ToList();
         raw.Add(raw[0]);
         raw.Reverse();
         Expect(PgsIndex.Lines(raw).SequenceEqual(lines), "Untimed show and clear pairs, duplicate and unordered points");
         var a = new Align.Curve(Subtitles.DelayLimit);
         var b = new Align.Curve(Subtitles.DelayLimit);
+        var changes = lines.Select((l,i) => {
+            int d = i < 500 ? 48000 : i < 1000 ? 49000 : 50000;
+            return new Span(l.Start + d, l.End + d);
+        }).ToList();
+        var following = new SubtitleSync(changes, a, b, false);
+        Expect(following.Add(lines, 0, true)?.Delay == -48000 && following.FollowIndex((int)lines[700].Start)?.Delay == -49000
+            && following.FollowIndex((int)lines[1300].Start)?.Delay == -50000, "Follow successive timing changes in an indexed track");
+        Expect(following.FollowIndex((int)lines[1350].Start) == null && following.FollowIndex(0)?.Delay == -48000,
+            "Leave a stable delay alone and recover after seeking backwards");
         foreach (int offset in new[] { 2000, 0, -2000 })
         {
             var target = lines.Select(l => new Span(l.Start + offset, l.End + offset)).ToList();
