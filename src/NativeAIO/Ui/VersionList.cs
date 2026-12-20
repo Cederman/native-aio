@@ -347,9 +347,15 @@ namespace NativeAIO.Ui
             if (!string.IsNullOrEmpty(desc))
             {
                 h += 4;
-                r.Info = new TextLabel { Position = new Position(textX, h), Size = new Size(textW, Lines(desc, infoPer) * InfoLine), PointSize = Theme.SizeInfo, MultiLine = true, TextColor = Theme.Soft, Text = desc };
+                r.Info = new TextLabel { Position = new Position(textX, h), PointSize = Theme.SizeInfo, MultiLine = true, TextColor = Theme.Soft, Text = desc };
+                // Une ligne trop basse devient « … » même si le texte tient en largeur.
+                // Mesurer avec la police de la TV et garder un pixel pour l'arrondi de NUI.
+                float measured = r.Info.GetHeightForWidth(textW);
+                int infoH = measured > 0 ? Math.Max(InfoLine, (int)Math.Ceiling(measured) + 1)
+                                         : Lines(desc, infoPer) * InfoLine;
+                r.Info.Size = new Size(textW, infoH);
                 r.Box.Add(r.Info);
-                h += Lines(desc, infoPer) * InfoLine;
+                h += infoH;
             }
             r.BaseHeight = Math.Max(h, In + Circle) + In;
             return MeasureBadges(r);
