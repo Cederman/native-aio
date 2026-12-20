@@ -33,7 +33,7 @@ namespace NativeAIO.Core
         // de 64 Ko au plus : le début du fichier, puis l'endroit indiqué par l'index (SeekHead)
         // si les chapitres n'y sont pas. Lu avant d'ouvrir le lecteur, pour ne jamais avoir deux
         // connexions au même lien. L'adresse contient des clés : jamais dans un message.
-        public static async Task<List<Chapter>> Read(string url, CancellationToken cancel, PgsIndex pictures = null, string alternate = null)
+        public static async Task<List<Chapter>> Read(string url, CancellationToken cancel, PgsIndex pictures = null, bool compareVideo = false)
         {
             byte[] head = await Range(url, 0, cancel);
             List<Chapter> chapters = await ReadChapters(url, head, cancel);
@@ -43,15 +43,7 @@ namespace NativeAIO.Core
             {
                 try
                 {
-                    bool compare = alternate != null && chapters.Count >= 4;
-                    await pictures.Read(url, head, cancel, compare);
-                    if (compare && pictures.MissingCues && !cancel.IsCancellationRequested)
-                    {
-                        // Même délai, un seul autre en-tête et son index. Garder les chapitres d'origine.
-                        byte[] header = await Range(alternate, 0, cancel);
-                        List<Chapter> markers = await ReadChapters(alternate, header, cancel);
-                        await pictures.TryBorrow(alternate, header, chapters, markers, cancel);
-                    }
+                    await pictures.Read(url, head, cancel, compareVideo && chapters.Count >= 4);
                 }
                 catch (OperationCanceledException) { }
                 catch (System.Net.Http.HttpRequestException) { }
@@ -59,6 +51,16 @@ namespace NativeAIO.Core
                 catch (System.IO.InvalidDataException) { }
             }
             return chapters;
+        }
+
+        // L'autre fichier peut demander plusieurs secondes à s'ouvrir. Attendre
+        // la sélection d'un sous-titre externe, sans bloquer la lecture du film.
+        public static async Task ReadReference(string alternate, PgsIndex pictures, List<Chapter> chapters, CancellationToken cancel)
+        {
+            if (alternate == null || !pictures.MissingCues || chapters.Count < 4) return;
+            byte[] header = await Range(alternate, 0, cancel);
+            List<Chapter> markers = await ReadChapters(alternate, header, cancel);
+            await pictures.TryBorrow(alternate, header, chapters, markers, cancel);
         }
 
         static async Task<List<Chapter>> ReadChapters(string url, byte[] head, CancellationToken cancel)

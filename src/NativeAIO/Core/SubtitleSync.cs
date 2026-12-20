@@ -249,7 +249,7 @@ namespace NativeAIO.Core
     // répliques, puis suivi des répliques autour de la position tant que la lecture continue.
     class SubtitleSync
     {
-        const int MinLines = 30, WindowLines = 100, GiveUpLines = 150, EveryLines = 10;
+        const int MinLines = 30, WindowLines = 100, MaxIndexedLines = 800, GiveUpLines = 150, EveryLines = 10;
         internal const int MinSpanMs = 60000, SureLines = 60;
         const int AgreeMs = 300, NudgeMs = 150;
 
@@ -277,7 +277,7 @@ namespace NativeAIO.Core
         }
 
         // Répliques de la référence reçues ; un résultat quand elles le fixent ou le déplacent.
-        public SyncResult Add(List<Span> lines, int positionMs)
+        public SyncResult Add(List<Span> lines, int positionMs, bool indexed = false)
         {
             if (Done) return null;
             foreach (Span l in lines)
@@ -286,9 +286,17 @@ namespace NativeAIO.Core
             int count = heard.Count;
             if (count < MinLines || received - triedAt < EveryLines) return null;
             List<Span> reference = Around(positionMs);
-            if (reference[reference.Count - 1].End - reference[0].Start < MinSpanMs) return null;
+            bool Enough(List<Span> sample) => sample[sample.Count - 1].End - sample[0].Start >= MinSpanMs;
+            Alignment found = Enough(reference) ? Align.Run(reference, target, a, b) : null;
+            // Un début dense ou un récapitulatif peut masquer le bon décalage.
+            // Avec un index complet, élargir une fois sans abaisser les seuils.
+            if (indexed && found?.Confident != true && count > WindowLines)
+            {
+                reference = Around(positionMs, MaxIndexedLines);
+                found = Enough(reference) ? Align.Run(reference, target, a, b) : null;
+            }
+            if (!Enough(reference)) return null;
             triedAt = received;
-            Alignment found = Align.Run(reference, target, a, b);
             Tries++;
             LastTry = found == null ? $"essai {Tries} sur {reference.Count} répliques : rien à comparer"
                 : $"essai {Tries} sur {reference.Count} répliques : {found.Delay} ms, rapport {found.Ratio:0.0000}, part commune {found.Match:0.00}, avance {found.Lead:0.0}" + (found.Confident ? ", sûr" : ", pas sûr");
@@ -313,13 +321,13 @@ namespace NativeAIO.Core
             return new SyncResult { Delay = found.Delay };
         }
 
-        List<Span> Around(int at)
+        List<Span> Around(int at, int window = WindowLines)
         {
             var lines = new List<Span>(heard.Values);
             lines.Sort((x, y) => x.Start.CompareTo(y.Start));
             int next = lines.FindIndex(l => l.Start >= at);
-            int from = Math.Max(0, Math.Min((next < 0 ? lines.Count : next) - WindowLines / 2, lines.Count - WindowLines));
-            return lines.GetRange(from, Math.Min(WindowLines, lines.Count - from));
+            int from = Math.Max(0, Math.Min((next < 0 ? lines.Count : next) - window / 2, lines.Count - window));
+            return lines.GetRange(from, Math.Min(window, lines.Count - from));
         }
     }
 }

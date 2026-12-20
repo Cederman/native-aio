@@ -598,6 +598,7 @@ namespace NativeAIO.Screens
                 pauseTimer?.Stop();
                 countTimer?.Stop();
                 vlist?.Stop();
+                referenceRead?.Cancel();
                 Release();
             });
             guard.Stop();
@@ -1165,6 +1166,8 @@ namespace NativeAIO.Screens
             heardLines.Clear();
             heardTexts.Clear();
             SetSubText(null);
+            referenceRead?.Cancel();
+            referenceRead = null;
             Release();
             source = next;
             reopened = false;
@@ -1948,6 +1951,9 @@ namespace NativeAIO.Screens
         static readonly string[] PictureCodecs = { "pgssub", "hdmv_pgs_subtitle", "pgs", "dvdsub", "dvd_subtitle", "dvbsub", "dvb_subtitle", "vobsub" };
 
         PgsIndex pgsIndex;           // horaires du MKV, même quand le lecteur ne sait pas montrer les images
+        PgsIndex pendingPictures;
+        string alternatePath;
+        CancellationTokenSource referenceRead;
         int subRequest;
         List<Cue> cues;              // piste du serveur affichée (temps recalés à la vitesse de la vidéo)
         int subDelay;                // décalage en ms (positif : sous-titres plus tard)
@@ -2010,6 +2016,7 @@ namespace NativeAIO.Screens
             if (got == null) return "version : réponse vide";
             s.Path = got.Path;
             s.Container = got.Container;
+            if (got.RunTimeTicks > 0) s.RunTimeTicks = got.RunTimeTicks;
             s.Bitrate = got.Bitrate;
             s.IsInfiniteStream = got.IsInfiniteStream;
             s.MediaStreams = got.MediaStreams;
@@ -2289,7 +2296,34 @@ namespace NativeAIO.Screens
 
         List<Span> PictureLines => subtitleChoice >= ServerBase ? pgsIndex?.Reference(CurrentServerSub()?.Language) : null;
 
-        bool CanAutoSync() => cues != null && (PictureLines != null || ReferenceTrack(CurrentServerSub()?.Language) >= 0);
+        bool CanAutoSync() => cues != null && (PictureLines != null || pendingPictures != null || ReferenceTrack(CurrentServerSub()?.Language) >= 0);
+
+        async void ReadPictureReference()
+        {
+            if (referenceRead != null) return;
+            var pictures = pendingPictures;
+            var path = alternatePath;
+            var chapters = fileChapters;
+            using var cancel = new CancellationTokenSource(12000);
+            referenceRead = cancel;
+            try { await Task.Run(() => Chapters.ReadReference(path, pictures, chapters, cancel.Token)); }
+            catch (Exception e) { Probe.Log("subs", "index facultatif indisponible : " + e.GetType().Name); }
+            if (Closed || referenceRead != cancel) return;
+            referenceRead = null;
+            pendingPictures = null;
+            alternatePath = null;
+            guard.Run("PictureReference", () =>
+            {
+                if (!cancel.IsCancellationRequested && pictures.Borrowed)
+                {
+                    pgsIndex = pictures;
+                    Probe.Log("subs", "index PGS d'une autre version, chronologie vidéo vérifiée");
+                    // L'utilisateur a pu changer de piste ou régler son décalage entre-temps.
+                    if (cues != null && CurrentServerSub() != null && refTrack < 0) StartAutoSync(syncAsked);
+                }
+                if (panelKind != null) RefreshPanel();
+            });
+        }
 
         static List<Span> Spans(List<Cue> l)
         {
@@ -2318,6 +2352,13 @@ namespace NativeAIO.Screens
                 syncFirst = true;
                 syncTries = 0;
                 StartTimingSync(pictures);
+                return;
+            }
+            if (pendingPictures != null)
+            {
+                refTrack = -1;
+                syncAsked = asked;
+                if (Subtitles.SavedDelay(source.Id, SubKey(m))?.Fixed != true) ReadPictureReference();
                 return;
             }
             bool same = false;
@@ -2444,7 +2485,7 @@ namespace NativeAIO.Screens
                 SyncResult r = null;
                 string error = null;
                 int tries = s.Tries;
-                try { r = s.Add(batch, pos); }
+                try { r = s.Add(batch, pos, indexed); }
                 catch (Exception e) { error = e.GetType().Name + " " + e.Message; }
                 long spent = clock.ElapsedMilliseconds - t0;
                 ui.Post(_ =>
@@ -2560,7 +2601,7 @@ namespace NativeAIO.Screens
         {
             if (syncStatus == "text") return Lang.T("sub.status_text", textMatched);
             if (syncStatus != null) return Lang.T("sub.status_" + syncStatus);
-            if (textSync != null || (sync != null && !sync.Done)) return Lang.T("sub.status_waiting", PictureLines?.Count ?? heardLines.Count);
+            if (referenceRead != null || textSync != null || (sync != null && !sync.Done)) return Lang.T("sub.status_waiting", PictureLines?.Count ?? heardLines.Count);
             if (cues != null && refTrack < 0) return Lang.T("sub.status_none");
             return null;
         }
@@ -2799,6 +2840,8 @@ namespace NativeAIO.Screens
             chaptersFor = s;
             fileChapters = null;
             pgsIndex = null;
+            pendingPictures = null;
+            alternatePath = null;
             chaptersError = null;
             chaptersMs = -1;
             string c = (s.Container ?? "").ToLowerInvariant();
@@ -2817,14 +2860,18 @@ namespace NativeAIO.Screens
                 ? PgsFallback.Candidate(Session.Base, s, versions) : null;
             using (var cancel = new CancellationTokenSource(3000))
             {
-                try { l = await Task.Run(() => Chapters.Read(url, cancel.Token, pictures, alternate)); }
+                try { l = await Task.Run(() => Chapters.Read(url, cancel.Token, pictures, alternate != null)); }
                 catch (Exception e) { err = cancel.IsCancellationRequested ? Lang.T("player.chapters_late") : e is System.Net.Http.HttpRequestException ? Pictures.Cut(e.Message, 80) : e.GetType().Name; }
             }
             if (Closed || s != source) return;
             chaptersMs = clock.ElapsedMilliseconds - t0;
             fileChapters = l;
             pgsIndex = pictures?.Reference(null) != null ? pictures : null;
-            if (pictures?.Borrowed == true) Probe.Log("subs", "index PGS d'une autre version, chronologie vidéo vérifiée");
+            if (alternate != null && pictures.MissingCues && l?.Count >= 4)
+            {
+                pendingPictures = pictures;
+                alternatePath = alternate;
+            }
             chaptersError = err;
             Probe.Log("ending", $"chapitres en {chaptersMs} ms : " + ChaptersText());
             MergeSegments();

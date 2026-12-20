@@ -24,10 +24,10 @@ static class Check
     const ulong Number = 279, Offset = 42000000000;
     static byte[] Track(string title, string codec = "S_HDMV/PGS", ulong id = Number) =>
         E(0xAE, N(0xD7, id), N(0x83, 17), S(0x86, codec), S(0x536E, title), S(0x22B59C, "eng"));
-    static byte[] Head(string title = "Full", bool mixed = false, bool extra = false, int lastChapter = 0) =>
+    static byte[] Head(string title = "Full", bool mixed = false, bool extra = false, int lastChapter = 0, double ms = 270000) =>
         Bytes(E(0x1A45DFA3), Convert.FromHexString("18538067FF"),
             E(0x114D9B74, E(0x4DBB, N(0x53AB, 0x1C53BB6B), N(0x53AC, Offset))),
-            E(0x1549A966, N(0x2AD7B1, 500000)),
+            E(0x1549A966, N(0x2AD7B1, 500000), E(0x4489, Convert.FromHexString(BitConverter.DoubleToInt64Bits(ms * 2).ToString("X16")))),
             E(0x1654AE6B, Track(title), E(0xAE, N(0xD7, 1), N(0x83, 1), S(0x86, "V_MPEGH/ISO/HEVC")),
                 mixed ? Track("Text", "S_TEXT/UTF8", 5) : [],
                 extra ? Bytes(Track("B", id: 8), Track("C", id: 9), Track("D", id: 10)) : []),
@@ -69,14 +69,15 @@ static class Check
         {
             var pgs = new PgsIndex();
             Fake.Reads = 0;
-            var chapters = await Chapters.Read("https://example.invalid/current", CancellationToken.None, pgs,
-                "https://example.invalid/other");
+            var chapters = await Chapters.Read("https://example.invalid/current", CancellationToken.None, pgs, true);
+            if (Fake.Reads > 2) throw new Exception("Alternate blocked startup");
+            await Chapters.ReadReference("https://example.invalid/other", pgs, chapters, CancellationToken.None);
             if (chapters.Count != 4 || chapters.Last().StartMs != 260000) throw new Exception("Wrong chapters");
             return pgs;
         }
         Fake.Head = Head(lastChapter: 260000);
         Fake.Index = Index(frames, false);
-        Fake.OtherHead = Head(lastChapter: 260400);
+        Fake.OtherHead = Head(lastChapter: 260400, ms: 270650);
         Fake.OtherIndex = Index(denser, true);
         var recovered = await Load();
         Expect(recovered.Borrowed && Fake.Reads == 4 && recovered.Reference("swe").SequenceEqual(lines),
@@ -88,6 +89,12 @@ static class Check
             Expect(Math.Abs(sync.Add(recovered.Reference("swe"), 0).Delay.Value + offset) <= 10,
                 $"Recovered timings with a {offset} ms offset");
         }
+        Fake.OtherHead = Head(lastChapter: 260000, ms: 271001);
+        Expect(!(await Load()).Borrowed, "Reject a different duration despite identical chapter starts and video cues");
+        Fake.OtherHead = Head(lastChapter: 260000, ms: double.NaN);
+        Expect(!(await Load()).Borrowed, "Reject non-finite Matroska duration");
+        Fake.OtherHead = Head(lastChapter: 260000, mixed: true);
+        Expect(!(await Load()).Borrowed, "Reject an alternate with embedded text");
         Fake.OtherHead = Head(lastChapter: 261000);
         Expect((await Load()).Reference(null) == null && Fake.Reads == 3, "Reject different chapters before reading more cues");
         Fake.OtherHead = Fake.Head;
@@ -150,6 +157,19 @@ static class Check
         Expect(backed != null && backed[0].Start < 4500, "Duplicate tracks cannot outvote two independent sources");
         var wrong = new SubtitleSync([new Span(50, 90)], a, b, false);
         Expect(wrong.Add(actual, 0)?.Unmatched == true, "Unrelated timing is rejected");
+        // A repetitive opening admits several equally good offsets. Only the
+        // complete picture index has later, distinct timings on the first try.
+        var dense = Enumerable.Range(0, 120).Select(i => new Span(2000 * i, 2000 * i + 1200))
+            .Concat(lines.Skip(120).Take(500)).ToList();
+        var late = dense.Select(l => new Span(l.Start + 16800, l.End + 16800)).ToList();
+        Expect(new SubtitleSync(late, a, b, false).Add(dense, 0)?.Delay == null, "Repetitive opening stays ambiguous for streaming text");
+        Expect(new SubtitleSync(late, a, b, false).Add(dense, 0, true)?.Delay == -16800, "Use wider PGS evidence after an ambiguous opening");
+        Expect(new SubtitleSync(late.Take(120).ToList(), a, b, false).Add(dense, 0, true)?.Delay == null,
+            "An uncertain wider match leaves the delay alone");
+        var shortStart = Enumerable.Range(0, 120).Select(i => new Span(450 * i, 450 * i + 260))
+            .Concat(lines.Skip(20)).ToList();
+        Expect(new SubtitleSync(shortStart, a, b, false).Add(shortStart, 0, true)?.Delay == 0,
+            "Expand a picture sample shorter than a minute");
         Expect(await Read(Head("BTM FRC"), cues) == null && Fake.Reads == 1, "Skip forced-only tracks without another request");
         Expect(await Read(Head(mixed: true), cues) == null && Fake.Reads == 1, "Keep text sync when embedded text exists");
         Expect(await Read(Head(), E(0x1C53BB6B, entries.Take(70).ToArray())) == null, "Too few lines");

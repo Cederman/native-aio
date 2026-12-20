@@ -13,7 +13,7 @@ namespace NativeAIO.Core
 {
     sealed class PgsIndex
     {
-        const uint Info = 0x1549A966, Scale = 0x2AD7B1, Tracks = 0x1654AE6B, Entry = 0xAE,
+        const uint Info = 0x1549A966, Scale = 0x2AD7B1, SegmentDuration = 0x4489, Tracks = 0x1654AE6B, Entry = 0xAE,
             Number = 0xD7, Codec = 0x86, Language = 0x22B59C, Name = 0x536E, Forced = 0x55AA,
             Cues = 0x1C53BB6B, Point = 0xBB, Time = 0xB3, Positions = 0xB7, TrackId = 0xF7, Duration = 0xB2;
         const int MaxBytes = 2 * 1024 * 1024, MaxPoints = 8000, MaxTracks = 48;
@@ -34,6 +34,7 @@ namespace NativeAIO.Core
         public bool MissingCues => ready && !indexedPictures && !Borrowed && video.Count >= 120;
         readonly Dictionary<ulong, Track> tracks = new Dictionary<ulong, Track>();
         double scaleMs = 1;
+        double durationMs;
 
         // Un index complet en une seule fois : le recalage ne recevra pas d'autre
         // lot de répliques pour confirmer un premier essai sur une piste courte.
@@ -125,8 +126,20 @@ namespace NativeAIO.Core
                 if (e.Id == Info)
                 {
                     haveInfo = true;
+                    double ticks = 0;
                     foreach (Element field in Fields(head, e))
+                    {
                         if (field.Id == Scale) scaleMs = UInt(head, field) / 1000000.0;
+                        if (field.Id == SegmentDuration && (field.Size == 4 || field.Size == 8))
+                        {
+                            // Duration : flottant EBML en unités de TimestampScale.
+                            byte[] bytes = new byte[(int)field.Size];
+                            Buffer.BlockCopy(head, field.Data, bytes, 0, bytes.Length);
+                            if (BitConverter.IsLittleEndian) Array.Reverse(bytes);
+                            ticks = bytes.Length == 4 ? BitConverter.ToSingle(bytes, 0) : BitConverter.ToDouble(bytes, 0);
+                        }
+                    }
+                    durationMs = ticks * scaleMs;
                 }
                 if (e.Id == Tracks) haveTracks = ReadTracks(head, e);
             }
@@ -191,7 +204,9 @@ namespace NativeAIO.Core
             if (marker < last / 2 || (long)marker > (long)last + 15000) return;
             var other = new PgsIndex();
             await other.Read(url, header, cancel, true);
-            if (cancel.IsCancellationRequested || other.Reference(null) == null || !SameTimeline(video, other.video)) return;
+            if (cancel.IsCancellationRequested || other.Reference(null) == null
+                || !(durationMs > 0 && other.durationMs > 0 && Math.Abs(durationMs - other.durationMs) <= 1000)
+                || !SameTimeline(video, other.video)) return;
             tracks.Clear();
             foreach (var pair in other.tracks) tracks.Add(pair.Key, pair.Value);
             Borrowed = true;
