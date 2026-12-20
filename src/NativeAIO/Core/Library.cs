@@ -894,6 +894,7 @@ namespace NativeAIO.Core
         [DataMember] public string Name;
         [DataMember] public string Type;
         [DataMember(Name = "aiostreams")] public SourceExtension Aio;
+        [DataMember] public long? RunTimeTicks;
         // Lecteur : adresse du fichier, conteneur, débit, pistes annoncées par le serveur.
         [DataMember] public string Path;
         [DataMember] public string Container;
@@ -943,6 +944,10 @@ namespace NativeAIO.Core
         // (serveur du 2026-11-11 et après) ; la reprise s'y rabat si l'identifiant a disparu.
         [DataMember(Name = "service")] public string Service;
         [DataMember(Name = "release")] public string Release;
+        [DataMember(Name = "resolution")] public string Resolution;
+        [DataMember(Name = "quality")] public string Quality;
+        [DataMember(Name = "mediaInfoQuality")] public string MediaInfoQuality;
+        [DataMember(Name = "cached")] public bool? Cached;
     }
 
     // Réponse de /MediaSegments/{id}. Type : Intro, Recap, Outro, Preview, Commercial.

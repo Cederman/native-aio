@@ -27,6 +27,11 @@ namespace NativeAIO.Core
         }
 
         bool ready;
+        ulong videoId;
+        readonly List<int> video = new List<int>();
+        bool indexedPictures;
+        public bool Borrowed { get; private set; }
+        public bool MissingCues => ready && !indexedPictures && !Borrowed && video.Count >= 120;
         readonly Dictionary<ulong, Track> tracks = new Dictionary<ulong, Track>();
         double scaleMs = 1;
 
@@ -82,6 +87,8 @@ namespace NativeAIO.Core
                     if (e.Id == Language) lang = Encoding.ASCII.GetString(data, e.Data, (int)e.Size);
                     if (e.Id == Name) name = Encoding.UTF8.GetString(data, e.Data, (int)e.Size);
                 }
+                if (codec != null && codec.StartsWith("V_", StringComparison.Ordinal))
+                    videoId = videoId == 0 ? number : ulong.MaxValue;
                 // Garder le recalage existant quand le fichier fournit du texte.
                 if (codec == null || !codec.StartsWith("S_", StringComparison.Ordinal)) continue;
                 if (codec != "S_HDMV/PGS") return false;
@@ -97,7 +104,7 @@ namespace NativeAIO.Core
 
         static Element NextAt(byte[] data, int pos) => Next(data, ref pos);
 
-        public async Task Read(string url, byte[] head, CancellationToken cancel)
+        public async Task Read(string url, byte[] head, CancellationToken cancel, bool compareVideo = false)
         {
             int p = 0;
             Element ebml = Next(head, ref p);
@@ -124,6 +131,7 @@ namespace NativeAIO.Core
                 if (e.Id == Tracks) haveTracks = ReadTracks(head, e);
             }
             if (!haveInfo || !haveTracks || at < segment.Data || at > long.MaxValue - MaxBytes || scaleMs <= 0) return;
+            if (!compareVideo || videoId == ulong.MaxValue) videoId = 0;
             // Une seule plage supplémentaire, dans le budget de lecture des chapitres.
             bool complete;
             if (at < head.Length && NextAt(head, (int)at) is Element cues && cues.Id == Cues && cues.Data + cues.Size <= head.Length)
@@ -133,6 +141,7 @@ namespace NativeAIO.Core
             }
             else complete = await ReadRange(url, at, MaxBytes, cancel, s => ReadCues(s, cancel));
             if (!complete) return;
+            video.Sort();
             var candidates = new List<Track>();
             foreach (Track t in tracks.Values)
             {
@@ -147,6 +156,45 @@ namespace NativeAIO.Core
             }
             if (candidates.Count >= 3) CheckAgreement(candidates, cancel);
             ready = !cancel.IsCancellationRequested;
+        }
+
+        // Des remux du même montage peuvent indexer davantage d'images clés.
+        // Toutes les entrées de l'index le moins dense doivent coïncider, à
+        // l'arrondi du multiplexeur près. Un pas régulier ne distingue pas deux vidéos.
+        internal static bool SameTimeline(List<int> a, List<int> b)
+        {
+            if (a.Count > b.Count) return SameTimeline(b, a);
+            if (a.Count < 120 || b.Count > 2 * a.Count || a[a.Count - 1] < SubtitleSync.MinSpanMs
+                || a[0] > 2000 || Math.Abs(a[0] - b[0]) > 2
+                || Math.Abs(a[a.Count - 1] - b[b.Count - 1]) > 2) return false;
+            int j = 0, changes = 0, gap = 0;
+            for (int i = 0; i < a.Count; i++)
+            {
+                while (j < b.Count && b[j] < a[i] - 2) j++;
+                if (j == b.Count || Math.Abs(b[j++] - a[i]) > 2) return false;
+                if (i == 0) continue;
+                int step = a[i] - a[i - 1];
+                if (step <= 0 || step > 15000) return false;
+                if (i > 1 && Math.Abs(step - gap) > 10) changes++;
+                gap = step;
+            }
+            return changes >= 12;
+        }
+
+        public async Task TryBorrow(string url, byte[] header, List<Chapter> chapters, List<Chapter> markers, CancellationToken cancel)
+        {
+            if (!MissingCues || chapters.Count < 4 || chapters.Count != markers.Count) return;
+            for (int i = 0; i < chapters.Count; i++)
+                if (Math.Abs((long)chapters[i].StartMs - markers[i].StartMs) > 500) return;
+            int last = video[video.Count - 1];
+            int marker = chapters[chapters.Count - 1].StartMs;
+            if (marker < last / 2 || (long)marker > (long)last + 15000) return;
+            var other = new PgsIndex();
+            await other.Read(url, header, cancel, true);
+            if (cancel.IsCancellationRequested || other.Reference(null) == null || !SameTimeline(video, other.video)) return;
+            tracks.Clear();
+            foreach (var pair in other.tracks) tracks.Add(pair.Key, pair.Value);
+            Borrowed = true;
         }
 
         // Comme backing (subtitles/auto-sync.ts) : deux traductions aux mêmes
@@ -250,7 +298,13 @@ namespace NativeAIO.Core
                     if (e.Id == TrackId) id = UInt(data, e);
                     if (e.Id == Duration) duration = UInt(data, e) * scaleMs;
                 }
+                if (id == videoId && videoId != 0)
+                {
+                    if (video.Count < 16384) video.Add((int)Math.Round(at));
+                    else { videoId = 0; video.Clear(); }
+                }
                 if (!tracks.TryGetValue(id, out Track t) || duration > int.MaxValue - at) continue;
+                indexedPictures = true;
                 if (t.Points.Count >= MaxPoints) throw new InvalidDataException();
                 t.Points.Add(((int)Math.Round(at), (int)Math.Round(duration)));
             }

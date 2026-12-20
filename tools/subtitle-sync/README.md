@@ -16,6 +16,14 @@ The Tizen player supplies no dialogue text for picture subtitles. For a finite M
 
 A missing or unusable index, an uncertain alignment or a manual adjustment leaves the existing delay alone. This matches dialogue timings across tracks. It cannot detect a common offset shared by every track and the source audio.
 
+### When only the video has cue entries
+
+Some Blu-ray remuxes contain full picture subtitles but only index video keyframes. For episodes, the player can check one other cached, probed AIOStreams Usenet remux listed by the same server. It must have the same resolution, a duration within half a second and only PGS subtitles in the file. The player prefers a different track count to avoid duplicate muxes.
+
+Both files need at least four matching chapters. Every timestamp in the less dense video index must have a counterpart within 2 ms, with matching endpoints and irregular spacing across the video. Only then can the other file supply subtitle timings. The player keeps the selected video, chapter list and manual settings. The extra range requests share the original three-second deadline and may appear in server traffic history. A missing candidate or failed check leaves the original sync behavior in place.
+
+The offline checks cover a video-only index, an alternate with more keyframes, recap-length offsets, regular keyframes, mismatching chapters and edits, missing or broken cues, and request limits.
+
 ## TV check
 
 Use a synthetic MKV with indexed PGS show and clear events and a visible marker at each cue start. Offer three external WebVTT tracks with the same cue pattern, one aligned and two shifted by ±2 seconds. With automatic sync enabled, compare each line with the marker, switch tracks and return to the first. Check that the selected track keeps a manual override after switching away and back. Verify that chapters still work and that a file without an index remains playable.

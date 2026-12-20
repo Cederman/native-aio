@@ -24,14 +24,17 @@ static class Check
     const ulong Number = 279, Offset = 42000000000;
     static byte[] Track(string title, string codec = "S_HDMV/PGS", ulong id = Number) =>
         E(0xAE, N(0xD7, id), N(0x83, 17), S(0x86, codec), S(0x536E, title), S(0x22B59C, "eng"));
-    static byte[] Head(string title = "Full", bool mixed = false, bool extra = false) =>
+    static byte[] Head(string title = "Full", bool mixed = false, bool extra = false, int lastChapter = 0) =>
         Bytes(E(0x1A45DFA3), Convert.FromHexString("18538067FF"),
             E(0x114D9B74, E(0x4DBB, N(0x53AB, 0x1C53BB6B), N(0x53AC, Offset))),
             E(0x1549A966, N(0x2AD7B1, 500000)),
-            E(0x1654AE6B, Track(title), mixed ? Track("Text", "S_TEXT/UTF8", 5) : [],
+            E(0x1654AE6B, Track(title), E(0xAE, N(0xD7, 1), N(0x83, 1), S(0x86, "V_MPEGH/ISO/HEVC")),
+                mixed ? Track("Text", "S_TEXT/UTF8", 5) : [],
                 extra ? Bytes(Track("B", id: 8), Track("C", id: 9), Track("D", id: 10)) : []),
-            E(0x1043A770, E(0x45B9, E(0xB6, N(0x91, 1234000000), E(0x80, S(0x85, "Intro"))))),
+            E(0x1043A770, E(0x45B9, E(0xB6, N(0x91, 1234000000), E(0x80, S(0x85, "Intro"))),
+                lastChapter > 0 ? Bytes(Marker(51000), Marker(167000), Marker(lastChapter)) : [])),
             E(0x1F43B675));
+    static byte[] Marker(int ms) => E(0xB6, N(0x91, (ulong)ms * 1000000));
     static byte[] Point(int at, int duration, ulong id = Number) =>
         E(0xBB, N(0xB3, (ulong)at * 2), E(0xB7, N(0xF7, 1), N(0xF1, 20)),
             E(0xB7, N(0xF7, id), N(0xF1, 20), N(0xB2, (ulong)duration * 2)));
@@ -52,6 +55,55 @@ static class Check
             throw new Exception("Lost chapter");
         return pgs.Reference("swe");
     }
+    static async Task CheckAlternative(List<Span> lines)
+    {
+        var frames = Enumerable.Range(0, 300).Select(i => i * 1000 + (i % 7 == 1 ? 250 : 0)).ToList();
+        var denser = frames.Select(t => t + 1).Concat(new[] { 18801, 19003 }).Order().ToList();
+        var regular = Enumerable.Range(0, 300).Select(i => i * 1000).ToList();
+        Expect(!PgsIndex.SameTimeline(regular, regular), "Fixed keyframe intervals provide no evidence");
+        byte[] Index(List<int> times, bool pictures) =>
+            E(0x1C53BB6B, Bytes(times.Select(t => E(0xBB, N(0xB3, (ulong)t * 2), E(0xB7, N(0xF7, 1)))).ToArray()),
+              pictures ? Bytes(lines.SelectMany(l => new[] { l.Start, l.End })
+                .Select(t => E(0xBB, N(0xB3, (ulong)t * 2), E(0xB7, N(0xF7, Number)))).ToArray()) : []);
+        async Task<PgsIndex> Load()
+        {
+            var pgs = new PgsIndex();
+            Fake.Reads = 0;
+            var chapters = await Chapters.Read("https://example.invalid/current", CancellationToken.None, pgs,
+                "https://example.invalid/other");
+            if (chapters.Count != 4 || chapters.Last().StartMs != 260000) throw new Exception("Wrong chapters");
+            return pgs;
+        }
+        Fake.Head = Head(lastChapter: 260000);
+        Fake.Index = Index(frames, false);
+        Fake.OtherHead = Head(lastChapter: 260400);
+        Fake.OtherIndex = Index(denser, true);
+        var recovered = await Load();
+        Expect(recovered.Borrowed && Fake.Reads == 4 && recovered.Reference("swe").SequenceEqual(lines),
+            "Video-only cues use the matching edition, preserving the original chapters");
+        foreach (int offset in new[] { 87225, -2775, 0 })
+        {
+            var target = lines.Select(l => new Span(l.Start + offset, l.End + offset)).ToList();
+            var sync = new SubtitleSync(target, new Align.Curve(Subtitles.DelayLimit), new Align.Curve(Subtitles.DelayLimit), false);
+            Expect(Math.Abs(sync.Add(recovered.Reference("swe"), 0).Delay.Value + offset) <= 10,
+                $"Recovered timings with a {offset} ms offset");
+        }
+        Fake.OtherHead = Head(lastChapter: 261000);
+        Expect((await Load()).Reference(null) == null && Fake.Reads == 3, "Reject different chapters before reading more cues");
+        Fake.OtherHead = Fake.Head;
+        denser[130] += 42;
+        Fake.OtherIndex = Index(denser, true);
+        Expect((await Load()).Reference(null) == null, "Reject a changed video cue in the middle");
+        Fake.OtherIndex = [0];
+        Expect((await Load()).Reference(null) == null, "Malformed fallback leaves the original playable");
+        Fake.OtherIndex = Fake.Index;
+        Expect((await Load()).Reference(null) == null && Fake.Reads == 4, "No third index request");
+        Fake.Index = Index(frames, true);
+        Expect((await Load()).Reference(null) != null && Fake.Reads == 2, "Prefer the file's own subtitles without extra I/O");
+        Fake.Head = Head(lastChapter: 260000, mixed: true);
+        Expect((await Load()).Reference(null) == null && Fake.Reads == 1, "Never borrow when embedded text exists");
+    }
+
     static async Task Main()
     {
         var random = new Random(6);
@@ -104,11 +156,12 @@ static class Check
         Expect(await Read(Head(), cues[..^1]) == null, "Truncated index leaves chapters intact");
         Expect(await Read(Head(), cues, true) == null, "Ignored Range leaves chapters intact");
         Expect(await Read(Head(), E(0x1C53BB6B, E(0xBB, new byte[] { 0xB3, 0xff }))) == null, "Malformed EBML");
+        await CheckAlternative(lines.Take(80).ToList());
     }
 
     internal sealed class Fake : HttpMessageHandler
     {
-        public static byte[] Head, Index;
+        public static byte[] Head, Index, OtherHead, OtherIndex;
         public static bool Refuse;
         public static int Reads;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken token)
@@ -116,7 +169,8 @@ static class Check
             Reads++;
             long from = req.Headers.Range.Ranges.Single().From.Value;
             if (from != 0 && from != (long)Offset + 10) throw new Exception("Incorrect Segment-relative offset");
-            var data = from == 0 ? Head : Index;
+            bool other = req.RequestUri.AbsolutePath == "/other";
+            var data = other ? (from == 0 ? OtherHead : OtherIndex) : (from == 0 ? Head : Index);
             var res = new HttpResponseMessage(from != 0 && Refuse ? HttpStatusCode.OK : HttpStatusCode.PartialContent);
             res.Content = new StreamContent(new SmallReads(data));
             res.Content.Headers.ContentRange = new ContentRangeHeaderValue(from, from + data.Length - 1);

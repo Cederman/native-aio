@@ -33,7 +33,7 @@ namespace NativeAIO.Core
         // de 64 Ko au plus : le début du fichier, puis l'endroit indiqué par l'index (SeekHead)
         // si les chapitres n'y sont pas. Lu avant d'ouvrir le lecteur, pour ne jamais avoir deux
         // connexions au même lien. L'adresse contient des clés : jamais dans un message.
-        public static async Task<List<Chapter>> Read(string url, CancellationToken cancel, PgsIndex pictures = null)
+        public static async Task<List<Chapter>> Read(string url, CancellationToken cancel, PgsIndex pictures = null, string alternate = null)
         {
             byte[] head = await Range(url, 0, cancel);
             List<Chapter> chapters = await ReadChapters(url, head, cancel);
@@ -41,7 +41,18 @@ namespace NativeAIO.Core
             // faire perdre les chapitres ni ouvrir une connexion pendant la lecture.
             if (pictures != null && !cancel.IsCancellationRequested)
             {
-                try { await pictures.Read(url, head, cancel); }
+                try
+                {
+                    bool compare = alternate != null && chapters.Count >= 4;
+                    await pictures.Read(url, head, cancel, compare);
+                    if (compare && pictures.MissingCues && !cancel.IsCancellationRequested)
+                    {
+                        // Même délai, un seul autre en-tête et son index. Garder les chapitres d'origine.
+                        byte[] header = await Range(alternate, 0, cancel);
+                        List<Chapter> markers = await ReadChapters(alternate, header, cancel);
+                        await pictures.TryBorrow(alternate, header, chapters, markers, cancel);
+                    }
+                }
                 catch (OperationCanceledException) { }
                 catch (System.Net.Http.HttpRequestException) { }
                 catch (System.IO.IOException) { }

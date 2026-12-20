@@ -2813,15 +2813,18 @@ namespace NativeAIO.Screens
             List<Chapter> l = null;
             string err = null;
             var pictures = s.IsInfiniteStream || Prefs.SubtitleMode == "None" ? null : new PgsIndex();
+            string alternate = pictures != null && target.Type == "Episode"
+                ? PgsFallback.Candidate(Session.Base, s, versions) : null;
             using (var cancel = new CancellationTokenSource(3000))
             {
-                try { l = await Task.Run(() => Chapters.Read(url, cancel.Token, pictures)); }
+                try { l = await Task.Run(() => Chapters.Read(url, cancel.Token, pictures, alternate)); }
                 catch (Exception e) { err = cancel.IsCancellationRequested ? Lang.T("player.chapters_late") : e is System.Net.Http.HttpRequestException ? Pictures.Cut(e.Message, 80) : e.GetType().Name; }
             }
             if (Closed || s != source) return;
             chaptersMs = clock.ElapsedMilliseconds - t0;
             fileChapters = l;
             pgsIndex = pictures?.Reference(null) != null ? pictures : null;
+            if (pictures?.Borrowed == true) Probe.Log("subs", "index PGS d'une autre version, chronologie vidéo vérifiée");
             chaptersError = err;
             Probe.Log("ending", $"chapitres en {chaptersMs} ms : " + ChaptersText());
             MergeSegments();
